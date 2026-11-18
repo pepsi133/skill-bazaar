@@ -15,8 +15,7 @@ it out of git with its own `.gitignore`, or `check` says why not). The calls `P1
 
 - `.board/state.json` holds your cards and the version of each document you write; only the script writes it.
 - A write command prints numbered arrays (`no writes`: nothing to pass). Pass each array unchanged, in order, to one
-  `P3` call. Only after it succeeded, add `--confirmed` to the next write command (it confirms the last printed arrays
-  only), or run `node S confirm` (every array).
+  `P3` call. Only after it succeeded, add `--confirmed` to the next write command (it confirms the array printed before it, not its own), or run `node S confirm` (every array).
 - A **dump** is `rm -rf .board/dump`, then the calls the step names (`P2` for a named collection); an empty
   collection leaves no folder. A dump **with versions** is passed on with the command's `--reply -`:
   the text of the `P2` replies on its standard input (a heredoc), or `--reply <file>`.
@@ -103,7 +102,7 @@ Claude Code with the claude.ai `Artifact` and `ArtifactData` tools. Load `Artifa
 `next_cursor`, repeat the call with `"cursor": <next_cursor>` in its `query` until none.
 
 - `P1`, publish: see `references/build.md`, Platform execution notes. Only `P1` loads the skill `artifact-capabilities`; the
-  daily steps (sync, read, ack, watch) use `ArtifactData` alone and never load it.
+  daily steps use `ArtifactData` alone, never load it and never read the page.
 - `P2`, dump one collection; the reply has one line per document, with its version:
   `{"action": "list", "url": URL, "collection": "<name>", "out_dir": ".board/dump", "query": {"limit": 1000}}`
 - `P3`, write: `{"action": "batch", "url": URL, "writes": <the printed array>}`.
