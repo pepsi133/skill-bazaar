@@ -865,11 +865,21 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
 
   // ---- revisions and answers
   function revOf(x) { return wholeRev(x ? x.rev : 1); }
-  function hasAnswer(id) { var r = resp.get(id); return !!(r && (r.choice || r.note)); }
+  // What a note says when no option is chosen, after trimming: "" for no response (0 or 1 characters), "question" when
+  // it starts or ends with ?, else "answer", the operator's own answer. scripts/board.mjs uses this function too.
+  function noteKind(note) {
+    var t = String(note || "").trim();
+    if (t.length < 2) return "";
+    return t.charAt(0) === "?" || t.charAt(t.length - 1) === "?" ? "question" : "answer";
+  }
+  // A response is an option, or a note of more than one character.
+  function hasResp(r) { return !!(r && (r.choice || noteKind(r.note))); }
+  function hasAnswer(id) { return hasResp(resp.get(id)); }
   // The card changed after the operator answered it.
-  function isChanged(it) { var r = resp.get(it.id); return !!(r && (r.choice || r.note) && revOf(it) > revOf(r)); }
-  // A note without an option on a card with options is a question to the agent.
-  function isQuestion(it, r) { return !!(r && r.note && !r.choice && optionsOf(it).length); }
+  function isChanged(it) { var r = resp.get(it.id); return hasResp(r) && revOf(it) > revOf(r); }
+  // A note without an option on a card with options that starts or ends with ? is a question to the agent. Any other
+  // note is the operator's own answer and acts like an option.
+  function isQuestion(it, r) { return !!(r && !r.choice && noteKind(r.note) === "question" && optionsOf(it).length); }
   // The response a save writes. A sent answer moves into history. An unsent draft is replaced.
   function nextResponse(prev, itemId, choice, note, rev, now) {
     var hist = prev && Array.isArray(prev.history) ? prev.history.slice() : [];
@@ -891,7 +901,7 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
       var it = items.get(id);
       // A control change goes out on a closed card too: an undo there must reach the agent.
       if (it && ctlUnsent(it, x)) c.push(x);
-      if (x.sent || !(x.choice || x.note) || !it || it.status === "closed" || revOf(x) < revOf(it)) return;
+      if (x.sent || !hasResp(x) || !it || it.status === "closed" || revOf(x) < revOf(it)) return;
       r.push(x);
     });
     notes.forEach(function (x) { if (!x.sent && x.text) n.push(x); });
@@ -1124,7 +1134,7 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
     var r = resp.get(it.id);
     if (it.status === "closed") return "closed";
     if (isChanged(it)) return "changed";
-    if (r && (r.choice || r.note)) return !r.sent || isPending(it.id) ? "unsent" : (isQuestion(it, r) ? "waiting" : "sent");
+    if (hasResp(r)) return !r.sent || isPending(it.id) ? "unsent" : (isQuestion(it, r) ? "waiting" : "sent");
     return "open";
   }
   // Answered and closed cards are done: they go to the folded group of done cards in each tab.
@@ -1386,7 +1396,7 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
     buildDraft(c);
     c.fs = h("fieldset", null);
     c.form = h("form", { onsubmit: function (e) { e.preventDefault(); } }, c.fs);
-    c.ta = h("textarea", { id: "n" + c.n, placeholder: "Note or question (saved automatically)" });
+    c.ta = h("textarea", { id: "n" + c.n, placeholder: "Note or your own answer. Start or end with ? to ask (saved automatically)" });
     c.save = h("span", { class: "small muted" });
     c.clear = h("button", { class: "link small", type: "button", text: "Clear choice" });
     c.about = h("button", { class: "link small", type: "button", text: "Free note about this card" });

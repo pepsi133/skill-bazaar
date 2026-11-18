@@ -1,0 +1,11 @@
+[
+  ["", ""],
+  [" ", ""],
+  ["x", ""],
+  ["ok", "answer"],
+  ["?why", "question"],
+  ["why?", "question"],
+  ["do A. why B? then C", "answer"],
+  [" ? ", ""],
+  ["??", "question"]
+]

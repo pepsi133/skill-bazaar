@@ -870,6 +870,22 @@ ok("read: the batches that wait, one line per answer with the card id and what t
   assert.equal(ok2(b, "read").lines[1], "  disk-size  \"Yes\"  \"\"  [missing]  (skip)");
   assert.equal(cmd(b, "read", "--dump", path.join(b.dir, "none"), "--dumped").text, "no batches waiting", "a missing dump is empty");
 });
+ok("read: a note with no option is a question, the operator's own answer, or no response, by the shared table of cases", () => {
+  const b = fresh(), cases = JSON.parse(fs.readFileSync(path.join(here, "fixtures", "note-kinds.json"), "utf8"));
+  setState(b, (st) => { st.cards[0].rev = 1; });
+  const bb = path.join(b.db, "batches", BB + ".json"), raw = JSON.parse(fs.readFileSync(bb, "utf8"));
+  const own = "(the note is the operator's answer in their own words: act on it as on an answer, and answer any question in it as part of that)";
+  for (const [note, kind] of cases) {
+    assert.equal(P.noteKind(note), kind, "the script uses the page's rule");
+    raw.data.answers["disk-size"] = { answer: "", note, rev: 1 }; fs.writeFileSync(bb, JSON.stringify(raw));
+    const line = ok2(b, "read").lines[1], head = `  disk-size  ""  ${JSON.stringify(note)}  `;
+    if (kind === "question") assert.equal(line, head + "[question]  (answer the note in the card text and post the card again)");
+    else if (kind === "answer") assert.equal(line, head + "[own-answer]  " + own);
+    else assert.equal(line, head + (note ? "[no-response]  (skip)" : "(act on it)"), JSON.stringify(note));
+  }
+  raw.data.answers["disk-size"] = { answer: "Yes", note: "why?", rev: 1 }; fs.writeFileSync(bb, JSON.stringify(raw));
+  assert.equal(ok2(b, "read").lines[1], "  disk-size  \"Yes\"  \"why?\"  (act on it)", "an option wins over any note");
+});
 ok("a batch waits until it is handled, whatever its time: same millisecond, a slow clock", () => {
   const b = fresh();
   for (const f of fs.readdirSync(path.join(b.db, "batches"))) fs.rmSync(path.join(b.db, "batches", f));

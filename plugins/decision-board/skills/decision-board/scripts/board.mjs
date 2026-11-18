@@ -1085,6 +1085,8 @@ function lineHint(flags, a, id) {
   if (flags.includes("[stale-rev]") || flags.includes("[missing]")) return "(skip)";
   if (flags.includes("[other-rev]")) return `(skip; after the ack: rm -rf ${dir}, then P2 cards with versions, then node ${SELF} adopt cards --dump ${dir} --dumped --reply -${st})`;
   if (flags.includes("[question]")) return "(answer the note in the card text and post the card again)";
+  if (flags.includes("[own-answer]")) return "(the note is the operator's answer in their own words: act on it as on an answer, and answer any question in it as part of that)";
+  if (flags.includes("[no-response]")) return "(skip)";
   if (flags.includes("[rule]") || flags.includes("[standing]")) return "(read references/rules.md and do what it says for this line)";
   return "(act on it)";
 }
@@ -1117,7 +1119,9 @@ function cmdRead(a, log) {
         const c = P.coerce("item", it);
         if (x.rev < c.rev) flags.push("[stale-rev]");
         else if (x.rev !== c.rev) flags.push("[other-rev]");
-        if (x.note && !x.answer && P.optionsOf(c).length) flags.push("[question]");
+        const nk = x.answer ? "" : P.noteKind(x.note);
+        if (!x.answer && x.note && !nk) flags.push("[no-response]");
+        else if (nk && P.optionsOf(c).length) flags.push(nk === "question" ? "[question]" : "[own-answer]");
       }
       if (!flags.length && it && lower(it.source) === "rules") flags.push("[rule]"); else if (!flags.length && x && stand.test(x.note || "")) flags.push("[standing]");
       log(`  ${qid(key)}  ${q(x ? x.answer : "")}  ${q(x ? x.note : "")}${flags.length ? "  " + flags.join(" ") : ""}${sent ? "  " + hint(lineHint(flags, a, plainId(key) ? qid(key) : "")) : ""}`);
