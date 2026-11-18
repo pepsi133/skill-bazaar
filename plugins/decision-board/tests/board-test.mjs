@@ -886,6 +886,41 @@ ok("read: a note with no option is a question, the operator's own answer, or no 
   raw.data.answers["disk-size"] = { answer: "Yes", note: "why?", rev: 1 }; fs.writeFileSync(bb, JSON.stringify(raw));
   assert.equal(ok2(b, "read").lines[1], "  disk-size  \"Yes\"  \"why?\"  (act on it)", "an option wins over any note");
 });
+ok("comment: a comment sent on a card is one line in the format of read, and an own answer goes to decisions.md", () => {
+  const b = fresh(), cases = JSON.parse(fs.readFileSync(path.join(here, "fixtures", "note-kinds.json"), "utf8"));
+  const odd = "a.b~c:d@e+f_g-h";
+  setState(b, (st) => { st.cards.push(Object.assign({}, st.cards[0], { id: odd })); });
+  const go = (anchor, text) => {
+    const r = spawnSync(process.execPath, [SELF, "comment", "--anchor", anchor, "--note", "-", "--state", b.state], { input: text, encoding: "utf8", env: Object.assign({}, process.env, { BOARD_TEST: "1", BOARD_NOW: "2026-01-05T10:00:00Z" }) });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trimEnd();
+  };
+  const own = "(the note is the operator's answer in their own words: act on it as on an answer, and answer any question in it as part of that)";
+  const anchor = "#card-disk-size > div:nth-of-type(8) > ol:nth-of-type(1) > li:nth-of-type(2)";
+  for (const [note, kind] of cases) {
+    const line = go(anchor, note + "\n"), head = `disk-size  ""  ${JSON.stringify(note.trim())}`;
+    if (kind === "question") assert.equal(line, head + "  [question]  (answer the note in the card text and post the card again)");
+    else if (kind === "answer") assert.equal(line, head + "  [own-answer]  " + own);
+    else assert.equal(line, head + "  [no-response]  (skip)", JSON.stringify(note));
+  }
+  const md = path.join(b.board, "decisions.md");
+  assert.equal(fs.readFileSync(md, "utf8"), "| Card | Answer | Note | Date |\n|---|---|---|---|\n| disk-size |  | ok | 2026-01-05 |\n| disk-size |  | do A. why B? then C | 2026-01-05 |\n");
+  const text = "Use \"B\", $HOME and `date`\nthen 'C' | done?x";
+  assert.equal(go("#card-disk-size", text), `disk-size  ""  ${JSON.stringify(text)}  [own-answer]  ` + own, "quotes, $, backticks and newlines pass unchanged");
+  assert.ok(fs.readFileSync(md, "utf8").endsWith("| disk-size |  | Use \"B\", $HOME and `date` then 'C' \\| done?x | 2026-01-05 |\n"));
+  const enc = P.cardDomId(odd);
+  assert.equal(enc, "card-a_2eb_7ec_3ad_40e_2bf_5fg-h");
+  assert.match(go("#" + enc + " > p", "go ahead"), /^a\.b~c:d@e\+f_g-h {2}""/);
+  assert.equal(go("#card-old-dns > p", "go ahead"), `old-dns  ""  "go ahead"  [own-answer] [closed]  (the card is closed: act on the note only if it still applies)`);
+  assert.equal(go("#card-nope > p", "go ahead"), `nope  ""  "go ahead"  [missing]  (skip)`, "an id that no card holds");
+  for (const an of ["#send", "#card-a_zz > p", "#card-a_41", "#card-", "#card-disk-size.x", "div > p"]) assert.equal(go(an, "go ahead"), `note  "go ahead"  (act on it)`, an);
+  const before = fs.readFileSync(md, "utf8");
+  go("#send", "go ahead"); go("#card-nope", "go ahead");
+  assert.equal(fs.readFileSync(md, "utf8"), before, "no row for a comment about no card");
+  assert.equal(fs.existsSync(path.join(b.board, "out")), false, "nothing for the database");
+  for (const x of ["", " ", "a_zz"]) assert.equal(P.cardIdOf("card-" + x), "");
+  for (const id of ["disk-size", odd, "A", "x_y", "_", "a..b", "-"]) assert.equal(P.cardIdOf(P.cardDomId(id)), id, id);
+});
 ok("a batch waits until it is handled, whatever its time: same millisecond, a slow clock", () => {
   const b = fresh();
   for (const f of fs.readdirSync(path.join(b.db, "batches"))) fs.rmSync(path.join(b.db, "batches", f));

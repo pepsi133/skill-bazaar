@@ -872,6 +872,18 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
     if (t.length < 2) return "";
     return t.charAt(0) === "?" || t.charAt(t.length - 1) === "?" ? "question" : "answer";
   }
+  // The element id of a card: "card-" and the item id, each character outside A-Z a-z 0-9 - written as _ and two hex
+  // digits, so a comment anchor names the card in a CSS path. cardIdOf reverses it: the item id, or "" when the text
+  // is not such an id. scripts/board.mjs uses both.
+  function cardDomId(id) {
+    return "card-" + String(id).replace(/[^A-Za-z0-9-]/g, function (ch) { return "_" + ("0" + ch.charCodeAt(0).toString(16)).slice(-2); });
+  }
+  function cardIdOf(dom) {
+    var m = /^card-([A-Za-z0-9_-]+)$/.exec(String(dom));
+    if (!m || /_(?![0-9a-f]{2})/.test(m[1])) return "";
+    var id = m[1].replace(/_([0-9a-f]{2})/g, function (x, h) { return String.fromCharCode(parseInt(h, 16)); });
+    return cardDomId(id) === dom ? id : "";
+  }
   // A response is an option, or a note of more than one character.
   function hasResp(r) { return !!(r && (r.choice || noteKind(r.note))); }
   function hasAnswer(id) { return hasResp(resp.get(id)); }
@@ -1404,7 +1416,7 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
     c.guide.addEventListener("click", function () { var g = guideForItem(Array.from(guides.values()), c.it.id); if (g) openGuide(g.id); });
     c.about.addEventListener("click", function () { noteItem = c.it.id; render(); $("newnote").focus(); bringIntoView($("about"), false); });
     buildControls(c);
-    c.el = h("article", { class: "card", id: "card-" + c.n, "data-item": it.id },
+    c.el = h("article", { class: "card", id: cardDomId(it.id), "data-item": it.id },
       h("div", { class: "tags" }, c.dot, c.pri, c.kind, c.due, c.state),
       c.chead, c.chips, c.asked, c.blocks, c.changed, c.result, c.guide, c.summary, c.draft, c.links, c.ev, c.form, c.ta,
       c.banner, c.ctl, c.snz, c.panel,

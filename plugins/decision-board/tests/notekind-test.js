@@ -25,3 +25,19 @@ ok("a note with no option: state, counts and Send follow the kind; an option win
     assert.equal(P.stateOf(item), sent ? "sent" : "unsent", "an option with the note " + JSON.stringify(note));
   }
 });
+ok("cardDomId: stable, CSS-safe and reversible for every character an item id can hold", () => {
+  const P = load();
+  assert.equal(P.cardDomId("disk-size"), "card-disk-size");
+  for (const id of ["disk-size", "A", "a.b", "a_b", "a~b", "a:b", "a@b", "a+b", "a._~:@+b", "_", "-", "a..b", "x".repeat(100)]) {
+    const dom = P.cardDomId(id);
+    assert.match(dom, /^card-[A-Za-z0-9_-]+$/, id);
+    assert.equal(P.cardIdOf(dom), id, id);
+  }
+  assert.equal(P.cardDomId("a._~:@+b"), "card-a_2e_5f_7e_3a_40_2bb");
+  for (const dom of ["", "card-", "card-a_", "card-a_zz", "card-a_41", "card-a_2E", "card-a b", "n1", "card-a.b"]) assert.equal(P.cardIdOf(dom), "", dom);
+});
+ok("the card element takes its id from the item id, not from the render counter", () => {
+  const src = fs.readFileSync(require("./_page.js").pageFile, "utf8");
+  assert.ok(src.includes('id: cardDomId(it.id), "data-item": it.id'));
+  assert.ok(!src.includes('"card-" + c.n'));
+});

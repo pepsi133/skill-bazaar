@@ -56,6 +56,9 @@ answer. A dot marks a card the agent changed since you last marked it seen.
 | `both` (900 s, 32 polls) | a comment, and a slow poll that catches a missed one | 4 watcher tool calls per poll (the 900 s wait is two calls), 16 an hour, for at most 8 hours | one full read; a poll that sees the same batch adds a read that finds nothing |
 | `off` | you tell the agent to read the board | none | one full read |
 
+You can also comment on one card without Send: select text inside the card, write or dictate a comment, and press
+"Send to Claude". The comment is a note on that card, and the agent handles it and resolves it.
+
 Each watcher tool call is a model turn, and the watcher's context grows over its run. The figures count calls,
 not measured tokens. When a watcher reaches its poll limit it stops, and no new watcher starts until you ask the
 agent to watch again; the status strip then shows that the window ended. The strip shows the window of the

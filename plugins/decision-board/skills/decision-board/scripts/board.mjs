@@ -28,6 +28,7 @@ const USAGE = `Usage: node ${SELF} <command> ... [--state <file>]
   confirm                                   the array printed last was passed to the database: clear every write that waits for it
   check [--url <link>] [--confirmed]                      merge the config layers, check them and the state; print the meta/config write when it changed; --url stores the artifact link for watch
   sync <file> [--source <s>] [<file> [--source <s>]]... [--allow-close]   add and change cards; a --source closes that source's cards its file no longer holds
+  comment --anchor '<anchor>' --note -      one comment that the operator sent to Claude on a card, its text on the standard input; prints one line, writes nothing to the database
   close <id>... [--result <text>]           close cards; --result stores one text on each of them
   read --dump <dir> [--all] --dumped        the batches that wait (dump: batches with status "sent"); --dumped: the dump calls succeeded; --all also prints handled ones
   waiting (--dump <dir> | --count <watch file> --watcher <id>)   the ids of the batches that wait, or "none"; --count: the watcher's step, with the poll count and the dump folder of the watch file
@@ -89,6 +90,7 @@ export const FLAGS = {
   sync: ["state", "source", "allow-close", "confirmed"],
   close: ["state", "result", "confirmed"],
   read: ["state", "dump", "all", "dumped"],
+  comment: ["state", "anchor", "note"],
   waiting: ["dump", "count", "watcher"],
   ack: ["state", "dump", "close", "result", "confirmed"],
   guide: ["state", "dump", "id", "kind", "item", "archive", "delete", "confirmed", "reply"],
@@ -549,14 +551,18 @@ class Run {
       .concat(keys.flatMap((g) => recoverLines(g, ctx))));
   }
   put(op, collection, doc_id, data, if_version, key, also, group) { this.needConfirmed(); this.writes.push({ w: { op, collection, doc_id, if_version }, data, key, also, group }); }
+  // Rows [card, answer, note, day] appended to decisions.md, with the header when the file is new.
+  logRows(rows) {
+    const file = path.join(this.dir, "decisions.md"), head = fs.existsSync(file) ? "" : "| Card | Answer | Note | Date |\n|---|---|---|---|\n";
+    fs.appendFileSync(file, head + rows.map((x) => "| " + x.map(cell).join(" | ") + " |\n").join(""));
+  }
   // decisions.md: the lines of every acked batch that the dump no longer lists as waiting, once. Absence counts as
   // handled, so a failed dump must never reach this: its callers, read and adopt, run only with --dumped.
   logHandled(dump, log) {
     const sent = new Set(waiting(dump).map((b) => b.id));
     const done = Object.keys(this.st.unlogged).filter((bid) => !sent.has(bid));
     if (!done.length) return;
-    const file = path.join(this.dir, "decisions.md"), head = fs.existsSync(file) ? "" : "| Card | Answer | Note | Date |\n|---|---|---|---|\n";
-    fs.appendFileSync(file, head + done.map((bid) => this.st.unlogged[bid]).flat().map((x) => "| " + x.map(cell).join(" | ") + " |\n").join(""));
+    this.logRows(done.map((bid) => this.st.unlogged[bid]).flat());
     done.forEach((bid) => { delete this.st.unlogged[bid]; delete this.st.pending["batches/" + bid]; });
     log(`decisions.md: the answers of ${done.join(", ")}`);
   }
@@ -946,6 +952,21 @@ function cmdClose(a, log) {
   r.finish(log);
 }
 
+// comment --anchor <path> --note -: one comment that the operator sent to Claude on a card, the text on the standard input.
+// It writes nothing to the database: one line in the format of read, and a decisions.md row for an own answer.
+function cmdComment(a, log) {
+  const anchor = one(a, "anchor");
+  if (one(a, "note") !== "-" || !anchor) fail("comment: give --anchor '<the anchor>' and --note - with the comment text on the standard input");
+  const text = fs.readFileSync(0, "utf8").trim();
+  const r = new Run(a), m = /^#(card-[A-Za-z0-9_-]*)(?=$|[ >])/.exec(anchor), id = m ? P.cardIdOf(m[1]) : "", c = id && r.card(id);
+  const nk = P.noteKind(text), flags = [], f = !nk ? "[no-response]" : c ? noteFlag("", text, P.optionsOf(P.coerce("item", c)).length) : "";
+  if (f) flags.push(f);
+  if (id && !c) flags.push("[missing]"); else if (c && c.status === "closed") flags.push("[closed]");
+  const hint = flags.includes("[closed]") ? "(the card is closed: act on the note only if it still applies)" : lineHint(flags, a);
+  log(`${id ? qid(id) + '  ""' : "note"}  ${q(text)}${flags.length ? "  " + flags.join(" ") : ""}  ${hint}`);
+  if (c && nk === "answer") r.logRows([[id, "", text, P.dayIn(nowMs(), P.cfg.tz)]]);
+}
+
 // ---- read. Every database text goes through q(), and an id that is not a plain id too, so no value can forge a line.
 // The answers of a batch are keyed by card id. A batch waits while its status is "sent"; the order is by instant, then id.
 const qid = (s) => (S.idRe.test(s) ? s : q(s));
@@ -1090,6 +1111,12 @@ function lineHint(flags, a, id) {
   if (flags.includes("[rule]") || flags.includes("[standing]")) return "(read references/rules.md and do what it says for this line)";
   return "(act on it)";
 }
+// The flag of a note-only response ("" when there is none): [no-response], [question] or [own-answer]; the last two need options.
+function noteFlag(answer, note, hasOptions) {
+  const nk = answer ? "" : P.noteKind(note);
+  if (!answer && note && !nk) return "[no-response]";
+  return nk && hasOptions ? (nk === "question" ? "[question]" : "[own-answer]") : "";
+}
 function cmdRead(a, log) {
   const dir = one(a, "dump");
   if (!a.dumped) fail(`read: no --dumped. Run rm -rf ${shq(path.resolve(dir))}, then P4; once P4 succeeded, run node ${SELF} read --dump ${shq(path.resolve(dir))} --dumped${stateArg(a)}`);
@@ -1119,9 +1146,8 @@ function cmdRead(a, log) {
         const c = P.coerce("item", it);
         if (x.rev < c.rev) flags.push("[stale-rev]");
         else if (x.rev !== c.rev) flags.push("[other-rev]");
-        const nk = x.answer ? "" : P.noteKind(x.note);
-        if (!x.answer && x.note && !nk) flags.push("[no-response]");
-        else if (nk && P.optionsOf(c).length) flags.push(nk === "question" ? "[question]" : "[own-answer]");
+        const nf = noteFlag(x.answer, x.note, P.optionsOf(c).length);
+        if (nf) flags.push(nf);
       }
       if (!flags.length && it && lower(it.source) === "rules") flags.push("[rule]"); else if (!flags.length && x && stand.test(x.note || "")) flags.push("[standing]");
       log(`  ${qid(key)}  ${q(x ? x.answer : "")}  ${q(x ? x.note : "")}${flags.length ? "  " + flags.join(" ") : ""}${sent ? "  " + hint(lineHint(flags, a, plainId(key) ? qid(key) : "")) : ""}`);
@@ -1960,7 +1986,7 @@ function cmdWatch(a, log) {
 
 // Both default folders hold a state file and no --state was given: .board is read, board is not.
 const oldBoard = (a) => !a.state && fs.existsSync(path.join(BOARD_DIR, "state.json")) && fs.existsSync(path.join("board", "state.json"));
-export const COMMANDS = { confirm: cmdConfirm, check: cmdCheck, sync: cmdSync, close: cmdClose, read: cmdRead, waiting: cmdWaiting, ack: cmdAck, status: cmdStatus, watch: cmdWatch, guide: cmdGuide, purge: cmdPurge, adopt: cmdAdopt, push: cmdPush, page: cmdPage };
+export const COMMANDS = { confirm: cmdConfirm, check: cmdCheck, sync: cmdSync, close: cmdClose, read: cmdRead, comment: cmdComment, waiting: cmdWaiting, ack: cmdAck, status: cmdStatus, watch: cmdWatch, guide: cmdGuide, purge: cmdPurge, adopt: cmdAdopt, push: cmdPush, page: cmdPage };
 export function run(argv, log = console.log) {
   const help = (x) => x === "--help" || x === "-h";
   if (help(argv[0]) || (argv.length === 2 && COMMANDS[argv[0]] && help(argv[1]))) { log(USAGE); return 0; }

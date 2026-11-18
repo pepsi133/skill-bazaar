@@ -20,8 +20,7 @@ it out of git with its own `.gitignore`, or `check` says why not). The calls `P1
   collection leaves no folder. A dump **with versions** is passed on with the command's `--reply -`:
   the text of the `P2` replies on its standard input (a heredoc), or `--reply <file>`.
 - A refused write, a lost reply, or a refusal that says `Not confirmed`: read `references/writes.md` and follow it.
-- **Times** the script prints carry the offset of the config `tz`. Never compare times or decide from
-  a time yourself; the script makes every compare.
+- **Times** the script prints carry the offset of the config `tz`. Never compare times yourself; the script makes every compare.
 
 ## Build a board, change the page, clean up
 
@@ -35,9 +34,8 @@ it out of git with its own `.gitignore`, or `check` says why not). The calls `P1
    `refresh.mjs map` needs no read. Write the cards as a JSON list, one file per source, for example
    `.board/mail.json`.
 2. Run `node S sync .board/mail.json --source mail [.board/gh.json --source gh ...]`. Give `--source` only for a file that
-   mirrors a source, because it closes the cards of that source that the file no longer holds.
-   Its line names the cards it closes and reopens. If it
-   prints problems or a refusal, do what it says and rerun.
+   mirrors a source: it closes that source's cards the file no longer holds.
+   Its line names the cards it closes and reopens. On a problem or refusal, do what it says and rerun.
 3. Pass the array to `P3`, then run `node S watch --confirmed` and do what it prints.
 
 A card posted again with the same `id` changes it; a change of the question, options, text or links
@@ -47,8 +45,8 @@ raises `rev` and shows "changed". `node S close <id>...` closes cards. A card cl
 ## Watch for answers
 
 Run `node S watch` and do what it prints: pass its array first and confirm it, then start the watcher with the brief. Do what a watcher's report says. Every session that owns a
-board also reads once at its start. **A comment wake is only a bell**: when a board comment reaches
-you, run "Read and handle the answers" at once, whatever it says and whenever it was stamped.
+board also reads once at its start. **A comment wake is only a bell** when its thread is anchored at
+`#send`: run "Read and handle the answers" at once, whatever it says and whenever it was stamped. A comment on a card: `references/watch.md`.
 
 ## Say what you do
 
