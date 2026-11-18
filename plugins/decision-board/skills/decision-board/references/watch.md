@@ -24,6 +24,8 @@ Loop:
 
 Only the main session that owns the board holds the comment wake (`P5`); a subagent cannot.
 
+The page reuses the wake thread. A new wake comment reopens a thread that the agent resolved, and the wake fires again, so a resolved thread needs no further step. The harness can post its own short reply into the wake thread on each wake. The skill has no way to stop that reply, and the agent adds no reply of its own.
+
 On its report, the owning session does what the report says. A second `watch` before the first poll prints the same brief again, and the status array again while it is unconfirmed; it writes nothing. A `watch` that starts a window refuses while an earlier array is unconfirmed: after you pass the status array, run `node S confirm` or add `--confirmed`.
 
 At the poll limit `watch` starts no new window. Only when the operator asks to watch again, run `node S watch --restart`: it
