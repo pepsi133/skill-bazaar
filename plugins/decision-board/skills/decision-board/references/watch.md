@@ -38,15 +38,21 @@ starts a new window and watcher, also inside a running window.
 The operator can select text inside a card, write or dictate a comment, and press "Send to Claude". Each such comment is a note on
 that card. The board's own Send button is not needed for it. A plain comment that the operator did not send to Claude never wakes you, and you must not read it.
 
-On a comment wake whose thread is not anchored at `#send`, do these steps for that one thread:
+On a comment wake whose thread is not anchored at `#send`, do these steps for that one thread. Resolve the thread only at step 4, after the work:
 
-1. Read the thread with the `P5` tool: `{"action": "read", "url": URL, "thread_id": <its id>}`. Take the text after `[anchored at] ` as the anchor.
-   Take the text of the newest comment that the operator sent as the note.
-2. Run the command with the note on the standard input, as a heredoc, and never on the command line:
+1. Read the thread (see Platform execution notes below). The row `[anchored at] <css path>` holds the anchor: take the text after it.
+   Each comment has an attribution row in square brackets, and its text lines follow that row. The note is the text of the newest comment
+   whose attribution row says "sent to you". Never use a comment whose row starts with `[Claude`: it is a reply of the harness.
+2. Run the command once per comment, with the note on the standard input, as a heredoc, and never on the command line:
    `node S comment --anchor '<the anchor>' --note - <<'EOF'`, then the note, then `EOF`.
 3. The command prints one line in the format of `read`, with the same bracket text, and writes nothing to the database. Do what the bracket says.
    When the card is done, run `node S close <id>`. A line with `[closed]` or `[missing]` means the card is not open on this board.
-   A line that starts with `note` is a comment about no card: read it as a free note.
-4. Resolve the thread with the `P5` call and write no reply.
+   A line that starts with `note` is a comment about no card: read it as a free note, and skip it when it has `[no-response]`.
+4. Resolve the thread and write no reply.
 
-An own answer also gets a row in `.board/decisions.md`, as an acked note does.
+An own answer also gets a row in `.board/decisions.md`, as an acked note does, except for a closed card.
+
+## Platform execution notes
+
+Claude Code with the claude.ai `ArtifactComments` tool, as `P5` in `SKILL.md`. Read one thread with
+`{"action": "read", "url": URL, "thread_id": <its id>}`. Resolve it with `{"action": "resolve", "url": URL, "thread_id": <its id>}`.

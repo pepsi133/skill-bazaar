@@ -921,6 +921,31 @@ ok("comment: a comment sent on a card is one line in the format of read, and an 
   for (const x of ["", " ", "a_zz"]) assert.equal(P.cardIdOf("card-" + x), "");
   for (const id of ["disk-size", odd, "A", "x_y", "_", "a..b", "-"]) assert.equal(P.cardIdOf(P.cardDomId(id)), id, id);
 });
+ok("an own answer keeps [rule] and [standing] as an option answer does, in read and in comment; a closed card gets no row", () => {
+  const b = fresh(), RULE = "(read references/rules.md and do what it says for this line)";
+  const bb = path.join(b.db, "batches", BB + ".json"), raw = JSON.parse(fs.readFileSync(bb, "utf8"));
+  const line = (answer, note) => { raw.data.answers["disk-size"] = { answer, note, rev: 1 }; fs.writeFileSync(bb, JSON.stringify(raw)); return ok2(b, "read").lines[1]; };
+  setState(b, (st) => { st.cards[0].rev = 1; });
+  assert.equal(line("", "always do it"), `  disk-size  ""  "always do it"  [own-answer] [standing]  ${RULE}`);
+  assert.equal(line("Yes", "always do it"), `  disk-size  "Yes"  "always do it"  [standing]  ${RULE}`);
+  assert.equal(line("", "always do it?"), `  disk-size  ""  "always do it?"  [question]  (answer the note in the card text and post the card again)`);
+  setState(b, (st) => { st.cards[0].source = "rules"; });
+  assert.equal(line("", "do A"), `  disk-size  ""  "do A"  [own-answer] [rule]  ${RULE}`);
+  assert.equal(line("Yes", "do A"), `  disk-size  "Yes"  "do A"  [rule]  ${RULE}`);
+  setState(b, (st) => { st.cards[0].source = "infra"; });
+  const go = (anchor, text) => spawnSync(process.execPath, [SELF, "comment", "--anchor", anchor, "--note", "-", "--state", b.state], { input: text, encoding: "utf8", env: Object.assign({}, process.env, { BOARD_TEST: "1", BOARD_NOW: "2026-01-05T10:00:00Z" }) }).stdout.trimEnd();
+  assert.equal(go("#card-disk-size > p", "always do it"), `disk-size  ""  "always do it"  [own-answer] [standing]  ${RULE}`);
+  assert.equal(go("#send", "never do it"), `note  "never do it"  [standing]  ${RULE}`);
+  assert.equal(go("#card-disk-size > p", "never do it?"), `disk-size  ""  "never do it?"  [question]  (answer the note in the card text and post the card again)`);
+  setState(b, (st) => { st.cards[0].source = "rules"; });
+  assert.equal(go("#card-disk-size > p", "do A"), `disk-size  ""  "do A"  [own-answer] [rule]  ${RULE}`);
+  assert.equal(go("#card-disk-size > p", "ok"), `disk-size  ""  "ok"  [own-answer] [rule]  ${RULE}`);
+  const md = path.join(b.board, "decisions.md"), rows = () => fs.readFileSync(md, "utf8").split("\n").filter((l) => l.startsWith("| ") && !l.startsWith("| Card")).length;
+  const n0 = rows();
+  assert.match(go("#card-old-dns > p", "go ahead"), /\[closed\]/);
+  assert.equal(rows(), n0, "no row for a closed card");
+  assert.equal(go("#send", "x"), `note  "x"  [no-response]  (skip)`);
+});
 ok("a batch waits until it is handled, whatever its time: same millisecond, a slow clock", () => {
   const b = fresh();
   for (const f of fs.readdirSync(path.join(b.db, "batches"))) fs.rmSync(path.join(b.db, "batches", f));

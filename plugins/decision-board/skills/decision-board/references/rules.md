@@ -31,6 +31,7 @@ link.
   `summary` names; make the section when it is missing.
 - `Add it with my change, see note`: the same, with the note's text as the rule text.
 - `Leave it out`: change nothing in `.board/rules.md`.
+- No option, an `[own-answer]` note: the note's text is the operator's instruction for that rule. When it is unclear, ask back through the card.
 
 Then add `--close <id>` to the ack of that batch. After you passed the ack's array, run `node S check` and pass
 its array: it posts the file.

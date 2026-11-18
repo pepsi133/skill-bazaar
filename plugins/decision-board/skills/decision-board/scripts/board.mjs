@@ -958,13 +958,14 @@ function cmdComment(a, log) {
   const anchor = one(a, "anchor");
   if (one(a, "note") !== "-" || !anchor) fail("comment: give --anchor '<the anchor>' and --note - with the comment text on the standard input");
   const text = fs.readFileSync(0, "utf8").trim();
-  const r = new Run(a), m = /^#(card-[A-Za-z0-9_-]*)(?=$|[ >])/.exec(anchor), id = m ? P.cardIdOf(m[1]) : "", c = id && r.card(id);
+  const r = new Run(a), stand = standingRe(r.config ? r.config.standing : undefined), m = /^#(card-[A-Za-z0-9_-]*)(?=$|[ >])/.exec(anchor), id = m ? P.cardIdOf(m[1]) : "", c = id && r.card(id);
   const nk = P.noteKind(text), flags = [], f = !nk ? "[no-response]" : c ? noteFlag("", text, P.optionsOf(P.coerce("item", c)).length) : "";
   if (f) flags.push(f);
+  { const rf = ruleFlag(flags, c, text, stand); if (rf) flags.push(rf); }
   if (id && !c) flags.push("[missing]"); else if (c && c.status === "closed") flags.push("[closed]");
   const hint = flags.includes("[closed]") ? "(the card is closed: act on the note only if it still applies)" : lineHint(flags, a);
   log(`${id ? qid(id) + '  ""' : "note"}  ${q(text)}${flags.length ? "  " + flags.join(" ") : ""}  ${hint}`);
-  if (c && nk === "answer") r.logRows([[id, "", text, P.dayIn(nowMs(), P.cfg.tz)]]);
+  if (c && c.status !== "closed" && nk === "answer") r.logRows([[id, "", text, P.dayIn(nowMs(), P.cfg.tz)]]);
 }
 
 // ---- read. Every database text goes through q(), and an id that is not a plain id too, so no value can forge a line.
@@ -1106,10 +1107,15 @@ function lineHint(flags, a, id) {
   if (flags.includes("[stale-rev]") || flags.includes("[missing]")) return "(skip)";
   if (flags.includes("[other-rev]")) return `(skip; after the ack: rm -rf ${dir}, then P2 cards with versions, then node ${SELF} adopt cards --dump ${dir} --dumped --reply -${st})`;
   if (flags.includes("[question]")) return "(answer the note in the card text and post the card again)";
-  if (flags.includes("[own-answer]")) return "(the note is the operator's answer in their own words: act on it as on an answer, and answer any question in it as part of that)";
   if (flags.includes("[no-response]")) return "(skip)";
   if (flags.includes("[rule]") || flags.includes("[standing]")) return "(read references/rules.md and do what it says for this line)";
+  if (flags.includes("[own-answer]")) return "(the note is the operator's answer in their own words: act on it as on an answer, and answer any question in it as part of that)";
   return "(act on it)";
+}
+// [rule] or [standing] for a line whose only flag so far is none or [own-answer], as for an answer with an option; else "".
+function ruleFlag(flags, it, note, stand) {
+  if (flags.length > 1 || (flags.length && flags[0] !== "[own-answer]")) return "";
+  return it && lower(it.source) === "rules" ? "[rule]" : stand.test(note || "") ? "[standing]" : "";
 }
 // The flag of a note-only response ("" when there is none): [no-response], [question] or [own-answer]; the last two need options.
 function noteFlag(answer, note, hasOptions) {
@@ -1149,7 +1155,7 @@ function cmdRead(a, log) {
         const nf = noteFlag(x.answer, x.note, P.optionsOf(c).length);
         if (nf) flags.push(nf);
       }
-      if (!flags.length && it && lower(it.source) === "rules") flags.push("[rule]"); else if (!flags.length && x && stand.test(x.note || "")) flags.push("[standing]");
+      { const rf = x ? ruleFlag(flags, it, x.note, stand) : ""; if (rf) flags.push(rf); }
       log(`  ${qid(key)}  ${q(x ? x.answer : "")}  ${q(x ? x.note : "")}${flags.length ? "  " + flags.join(" ") : ""}${sent ? "  " + hint(lineHint(flags, a, plainId(key) ? qid(key) : "")) : ""}`);
     }
     for (const e of controlsOf(b)) {
