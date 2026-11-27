@@ -1,0 +1,42 @@
+{
+  "term": {
+    "home": {
+      "cwd": "~"
+    },
+    "sample-project": {
+      "cwd": "~",
+      "argv": [
+        "ls",
+        "-l"
+      ]
+    }
+  },
+  "tmux": {
+    "demo": {
+      "session": "demo",
+      "cwd": "~"
+    }
+  },
+  "ssh": {
+    "lab-vm-01": {
+      "destination": "user@lab-vm-01"
+    }
+  },
+  "claude": {
+    "sample-project": {
+      "cwd": "~",
+      "args": [
+        "--continue"
+      ],
+      "confirm": true
+    }
+  },
+  "ide": {
+    "sample-project": {
+      "path": "~"
+    }
+  },
+  "ide_command": [
+    "pycharm"
+  ]
+}
