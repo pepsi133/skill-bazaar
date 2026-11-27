@@ -13,7 +13,7 @@ and refuses an unknown field.
 | `summary`, `evidence` | Text in the format below. `evidence` folds away |
 | `draft` | Only the text the operator pastes elsewhere: a reply, a prompt, a message. Raw text: no preface, no notes, no approval line, no fence. Copy copies it byte for byte. Where it goes, why, and any caveat go in `summary` |
 | `draft_label` | Where the draft goes, for example `Reply in the thread`. Plain text; needs `draft` |
-| `options` | Required on a decision card: 2 to 8 complete answers. An action or info card leaves it out and gets the options of its kind |
+| `options` | Required on a decision card: 2 to 8 complete answers. An action or info card may leave it out: the kind supplies the default options, and a card's own `options` win when given |
 | `recommendation` | One of the options, word for word |
 | `kind` | `decision` (default), `action` (the operator does something outside the board; options "Done", "Done in part, see note", "Later", "Other, see note"), or `info` (one option, "Acknowledge") |
 | `priority` | `now`, `soon` (default) or `later`, or an id of the config |

@@ -12,6 +12,10 @@ asks nothing; a question goes on a card.
 - Section text uses the card text format (`references/cards.md`), or HTML for `--kind reference`.
 - Labels: `Do: <topic>` for steps, `Learn: <topic>` for an explanation.
 
+Post several guides one full round per guide: the guide command, pass its array, confirm. A second guide command
+before the confirm is refused. Dump `guides` into its own folder (`--dump`), never the folder that a pending `ack`
+needs: the dump step starts with `rm -rf`.
+
 ## The reply for `--reply -`
 
 Pass the text of the `P2` reply as it came back. It holds one line per guide:

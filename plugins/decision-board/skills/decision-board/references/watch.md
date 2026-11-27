@@ -24,9 +24,10 @@ Loop:
 
 Only the main session that owns the board holds the comment wake (`P5`); a subagent cannot.
 
-The comment tool arms the wake only for a link that the operator typed in the terminal. Read the result of the `P5`
-watch. If it says that comments do not reach the session, ask the operator to paste the board link in the terminal, then
-run the watch again.
+For `P5`, use a link that the operator typed in the terminal this session. A link from `.board/` or the feed may not arm
+the wake. Read the result of the watch: if it says that comments do not reach the session, ask the operator to paste the
+board link in the terminal, then run the watch again. Measured: a publish of the page from this session also arms the
+wake, so a session that just published does not need the typed link.
 
 The page reuses the wake thread. A new wake comment reopens a thread that the agent resolved, and the wake fires again, so a resolved thread needs no further step. The harness can post its own short reply into the wake thread on each wake. The skill has no way to stop that reply, and the agent adds no reply of its own.
 

@@ -66,7 +66,7 @@ starting with `--`. Before a step that waits for a confirmation in the terminal,
    - `[rule]`, `[standing]`: read `references/rules.md` and do what it says for that line.
 3. Run the `ack` line that `read` printed (several: in the order `read` printed them), with `--close <id>`
    for each card that is done and `--result <id> "<what you did>"` for each card you acted on, and pass each
-   array. Then, with or without an ack, run `node S watch` (`--confirmed` after an array) and do what it prints.
+   array (the arrays follow the result lines). Then, with or without an ack, run `node S watch` (`--confirmed` after an array) and do what it prints.
    To verify an ack, repeat step 1 (it starts with `rm -rf`): the batch is no longer listed.
 
 ## Guides
