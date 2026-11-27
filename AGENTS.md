@@ -138,7 +138,8 @@ roadmap/{backlog,in-progress,done}/  — Idea tracking (kanban-style)
   defines, not this file), and the rule that every file under `commands/` and `agents/` is
   Markdown with frontmatter — the loader silently skips
   anything else. It prints `path: message` for every problem it finds — the same check CI runs on
-  every PR and push to `main` (`.github/workflows/validate-skills.yml`). It reads structure
+  every PR and push to `main` (`.github/workflows/validate-skills.yml`). That workflow also runs
+  the node tests of `plugins/decision-board` and the Python tests of its launcher. It reads structure
   only: prose quality and the skill's actual behaviour are yours to test.
 
 ## Repo hygiene — this repo is public
