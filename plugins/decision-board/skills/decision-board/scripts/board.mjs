@@ -202,7 +202,7 @@ function skipLine(dump, log) { if (dump.skipped) log(`skipped ${dump.skipped} ba
 // "guides/<id>" and "meta/config" to the version that the next write pins (1 after a create, N + 1 after a write
 // pinned to N); absent means create. pending holds the last write printed for each, for "batches/<id>" an ack (see
 // ackEntry), and the deletes of "purge/<stamp>". refreshed is the time of the last sync
-// that wrote. purge lists the cards a purge took off the board, kept until adopt sees them gone. held lists the
+// that wrote. retired lists the ids of purged cards for good (id only; sync refuses them). purge lists the cards a purge took off the board, kept until adopt sees them gone. held lists the
 // cards that close or ack --close closed. unlogged holds the decisions.md lines of an ack whose batch still waits
 // in the last dump. Keys that later versions add are kept as they are.
 function readJson(file) {
@@ -844,12 +844,21 @@ const cardName = (c, i) => (c && typeof c.id === "string" && c.id ? qid(c.id) : 
 function cmdSync(a, log) {
   const r = new Run(a), files = syncFiles(a.raw), ids = new Set(), errs = [], cards = [], allow = !!a["allow-close"];
   r.needConfig(); r.needConfirmed();
+  // An id that a purge took off the board is retired for good (st.retired, and st.purge until adopt): an answer given
+  // once must never attach to another question. A card file refuses it; a --source file (board-refresh) skips the row.
+  const retired = new Set((r.st.retired || []).concat(r.st.purge || []));
   for (const f of files) {
-    const list = parseCardFile(f.file);
+    let list = parseCardFile(f.file);
     // A source file without an open card would close every card of that source.
     if (f.source && !allow && !list.some((c) => P.isObj(c) && c.status !== "closed")) fail(`${f.file}: no open cards. With --source ${f.source} it would close every card of that source. If the fetch held every row, rerun with --allow-close; else fetch again`);
+    if (f.source) list = list.filter((c) => {
+      if (!(P.isObj(c) && typeof c.id === "string" && retired.has(c.id))) return true;
+      log(`note: skipped ${qid(c.id)}: this id was purged and is retired`);
+      return false;
+    });
     list.forEach((c) => {
       if (!P.isObj(c)) { cards.push({ c, f }); return; }
+      if (typeof c.id === "string" && retired.has(c.id)) errs.push(`${qid(c.id)}: this id was purged; choose a new id`);
       // A card posted again keeps the first ask that is stored. With --source, every card has that source.
       const ex = typeof c.id === "string" && r.card(c.id);
       if (ex && P.isObj(ex.first_asked)) c.first_asked = plain(ex.first_asked);
@@ -1469,6 +1478,7 @@ function cmdPurge(a, log) {
   rows.forEach(([c, id, d]) => copy(c, id, { version: d.version, data: d.data }));
   rows.forEach(([c, id, d]) => r.put("delete", c, id, null, d.version, undefined, "purge/" + stamp));
   r.st.purge = Array.from(already).concat(ids);
+  r.st.retired = Array.from(new Set((r.st.retired || []).concat(ids)));
   r.putCards();
   const by = (c) => rows.filter((x) => x[0] === c).length;
   log(`purge/${stamp}: ${ids.length} cards, ${by("responses")} responses, ${by("batches")} batches. Copies: ${path.relative(process.cwd(), keep) || keep}`);
@@ -1537,6 +1547,7 @@ function purgeGuard(r, dump) {
   }
   if (!changed.length) return;
   r.st.purge = (r.st.purge || []).filter((x) => !changed.includes(x));
+  if (r.st.retired) r.st.retired = r.st.retired.filter((x) => !changed.includes(x));
   r.finish(() => {});
   fail(`adopt: the answer to ${changed.map(qid).join(", ")} changed after the purge. Nothing written: the card stays on the board, out of the purge. Run adopt again`);
 }
@@ -1804,7 +1815,7 @@ function cmdCheck(a, out) {
     const st = P.coerce("item", x).status || "open";
     count[st] = (count[st] || 0) + 1;
   });
-  log(`state ${path.relative(process.cwd(), r.file) || r.file}: cards ${r.st.cards.length} (${Object.entries(count).map(([k, v]) => k + " " + v).join(", ") || "none"}); times in ${P.cfg.tz}`);
+  log(`state ${path.relative(process.cwd(), r.file) || r.file}: cards ${r.st.cards.length} (${Object.entries(count).map(([k, v]) => k + " " + v).join(", ") || "none"}); times in ${P.cfg.tz}${(r.st.retired || []).length ? `; retired ids ${r.st.retired.length}` : ""}`);
   configLines(r.load).forEach((l) => log(l));
   const uf = r.load.files[0], ut = uf.exists ? inGitTree(uf.file) : "";
   if (ut) log(`note: the user config ${tilde(uf.file)} is inside the git work tree ${ut}: keep it out of every repository`);

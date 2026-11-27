@@ -629,5 +629,36 @@ ok("a close that closes carries the unconfirmed close and prints no note", () =>
   const body = JSON.parse(fs.readFileSync(writesOf(c.lines).flat()[0].file_path, "utf8")).cards;
   assert.deepEqual(["c8", "c9"].map((id) => body.find((x) => x.id === id).status), ["closed", "closed"]);
 });
+ok("retired ids: a purged id is refused by sync before adopt (no silent loss), and after adopt by the ledger", () => {
+  const b = fresh();
+  apply(b, dumped(b, "purge", "--ids", "old-dns"));
+  const r1 = sync(b, [yn("old-dns", { title: "A new question?" })]);
+  assert.deepEqual([r1.code, r1.lines[0]], [1, "old-dns: this id was purged; choose a new id"]);
+  assert.equal(card(b, "old-dns").title, JSON.parse(fs.readFileSync(path.join(FIX, "state.json"), "utf8")).cards.find((c) => c.id === "old-dns").title, "nothing written");
+  apply(b, ok2(b, "adopt"));
+  assert.equal(card(b, "old-dns"), undefined);
+  assert.deepEqual(JSON.parse(fs.readFileSync(b.state, "utf8")).retired, ["old-dns"]);
+  const r2 = sync(b, [yn("old-dns")]);
+  assert.deepEqual([r2.code, r2.lines[0]], [1, "old-dns: this id was purged; choose a new id"]);
+  assert.match(cmd(b, "check").text, /; retired ids 1/);
+  assert.equal(sync(b, [yn("fresh-id")]).code, 0);
+});
+ok("retired ids: a --source file skips a retired row with a note, the rest syncs", () => {
+  const b = fresh();
+  apply(b, dumped(b, "purge", "--ids", "old-dns"));
+  apply(b, ok2(b, "adopt"));
+  const r = sync(b, [yn("old-dns", { source: "infra" }), yn("new-one", { source: "infra" }), yn("disk-size", { source: "infra" })], "--source", "infra");
+  assert.equal(r.code, 0, r.text);
+  assert.ok(r.lines.includes("note: skipped old-dns: this id was purged and is retired"), r.text);
+  assert.ok(card(b, "new-one"), "new-one"); assert.ok(!card(b, "old-dns"), "old-dns");
+});
+ok("retired ids: the id of a closed card that is still on the board is allowed; a state without the ledger works", () => {
+  const b = fresh();
+  assert.equal(JSON.parse(fs.readFileSync(b.state, "utf8")).retired, undefined);
+  const r = sync(b, [yn("old-dns", { title: "Refined question?" })]);
+  assert.equal(r.code, 0, r.text);
+  assert.ok(card(b, "old-dns"));
+  assert.doesNotMatch(cmd(b, "check").text, /retired ids/);
+});
 removeTmp(tmp);
 if (failed) { console.log(failed + " of " + n + " failed"); process.exitCode = 1; }
