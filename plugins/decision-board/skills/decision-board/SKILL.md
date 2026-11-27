@@ -5,34 +5,35 @@ description: Run a decision board, a private claude.ai artifact with a database 
 
 # Decision board
 
-A private claude.ai artifact with a database: you post cards and guides, the operator answers on a phone
+A private claude.ai artifact with a database. You post cards and guides, the operator answers on a phone
 and presses Send, and the page writes one batch. For one quick question, ask in the terminal instead.
 
-`S` is `scripts/board.mjs` beside this file; `.board/` is a folder in your working tree (the script keeps
+`S` is `scripts/board.mjs` beside this file. `.board/` is a folder in your working tree (the script keeps
 it out of git with its own `.gitignore`, or `check` says why not). The calls `P1` to `P6` are in *Platform execution notes*. Read a reference only when a step names it.
 
 ## Script rules
 
-- `.board/state.json` holds your cards and the version of each document you write; only the script writes it.
-- A write command prints numbered arrays (`no writes`: nothing to pass). Pass each array unchanged, in order, to one
+- `.board/state.json` holds your cards and the version of each document you write. Only the script writes it.
+- A write command prints numbered arrays (`no writes` means nothing to pass). Pass each array unchanged, in order, to one
   `P3` call. Only after it succeeded, add `--confirmed` to the next write command (it confirms the array printed
   before it, not its own), or run `node S confirm` (every array).
-- A **dump** is `rm -rf .board/dump`, then the calls the step names (`P2` for a named collection); an empty
+- A **dump** is `rm -rf .board/dump`, then the calls the step names (`P2` for a named collection). An empty
   collection leaves no folder. A dump **with versions** is passed on with the command's `--reply -`:
-  the text of the `P2` replies on its standard input (a heredoc), or `--reply <file>`.
+  the text of the `P2` replies on its standard input (a heredoc), exactly as the tool returned it, or `--reply <file>`.
+  Never write that text yourself.
 - A refused write, a lost reply, or a refusal that says `Not confirmed`: read `references/writes.md` and follow it.
+  Never edit an `if_version` by hand.
 - **Times** the script prints carry the offset of the config `tz`. Never compare times or decide from
-  a time yourself; the script makes every compare.
+  a time yourself. The script makes every compare.
 
 ## Build a board, change the page, clean up
 
-- To build a board, read `references/build.md` and follow it.
-- To change or republish the page, read `references/build.md`, "Change the page".
+- To build a board, or to change or republish the page ("Change the page"), read `references/build.md` and follow it.
 - When the operator asks for a clean up, read `references/cleanup.md` and follow it.
 
 ## Post, change or close cards
 
-1. If you write a card file yourself, read `references/cards.md` first (once per session); a file from
+1. If you write a card file yourself, read `references/cards.md` first (once per session). A file from
    `refresh.mjs map` needs no read. Write the cards as a JSON list, one file per source, for example
    `.board/mail.json`.
 2. Run `node S sync .board/mail.json --source mail [.board/gh.json --source gh ...]`. Give `--source` only for a file that
@@ -41,7 +42,7 @@ it out of git with its own `.gitignore`, or `check` says why not). The calls `P1
    prints problems or a refusal, do what it says and rerun.
 3. Pass the array to `P3`, then run `node S watch --confirmed` and do what it prints.
 
-A card posted again with the same `id` changes it; a change of the question, options, text or links
+A card posted again with the same `id` changes it. A change of the question, options, text or links
 raises `rev` and shows "changed". `node S close <id>...` closes cards. A card closed by `close` or
 `ack --close` stays closed through `sync` until its content changes.
 
@@ -52,16 +53,16 @@ Run `node S watch` and do what it prints: pass its array first and confirm it, t
 
 ## Say what you do
 
-When your task changes, run `node S status --now "<task>" --next "<a>" "<b>"` and pass the array; when you
+When your task changes, run `node S status --now "<task>" --next "<a>" "<b>"` and pass the array. When you
 stop for the operator, `node S status --idle --waiting "<what>"`. Plain words, at most 60 characters, never
 starting with `--`. Before a step that waits for a confirmation in the terminal, run
 `node S status --waiting "confirm in terminal: <step>"`.
 
 ## Read and handle the answers
 
-1. Run `rm -rf .board/dump`, then `P4`. If `P4` succeeded, run `node S read --dump .board/dump --dumped`;
-   if it failed, stop and say so. If it prints a `rules:` line, do what it says before any other line.
-2. Each line is `card  "answer"  "note"  [flags]  (what to do)`; a `note` line is a free note. Do what
+1. Run `rm -rf .board/dump`, then `P4`. If `P4` succeeded, run `node S read --dump .board/dump --dumped`.
+   If it failed, stop and say so. If it prints a `rules:` line, do what it says before any other line.
+2. Each line is `card  "answer"  "note"  [flags]  (what to do)`. A `note` line is a free note. Do what
    the brackets at the end of each line say, and nothing more.
    - `[rule]`, `[standing]`: read `references/rules.md` and do what it says for that line.
 3. Run the `ack` line that `read` printed (several: in the order `read` printed them), with `--close <id>`
