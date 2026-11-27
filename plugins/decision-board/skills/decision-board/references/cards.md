@@ -8,7 +8,7 @@ and refuses an unknown field.
 
 | Field | Value |
 |---|---|
-| `id` | Required. A short slug, for example `backup-retention`: letters, digits and `_ - . ~ : @ +`, not `.` or `..`, and not starting with `-` or `~`. Keep it when the card changes. To replace a card, close it and post a new id: an id belongs to one finding for good |
+| `id` | Required. A short slug, for example `backup-retention`: letters, digits and `_ - . ~ : @ +`, not `.` or `..`, and not starting with `-` or `~`. Keep it when the card changes. To replace a card, close it and post a new id: an id belongs to one finding for good, and the id of a purged card is retired: `sync` refuses it |
 | `title` | Required. A plain question that one option answers, at most about 90 characters |
 | `summary`, `evidence` | Text in the format below. `evidence` folds away |
 | `draft` | Only the text the operator pastes elsewhere: a reply, a prompt, a message. Raw text: no preface, no notes, no approval line, no fence. Copy copies it byte for byte. Where it goes, why, and any caveat go in `summary` |
