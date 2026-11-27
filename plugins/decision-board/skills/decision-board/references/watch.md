@@ -55,7 +55,14 @@ On a comment wake whose thread is not anchored at `#send`, do these steps for th
 
 An own answer also gets a row in `.board/decisions.md`, as an acked note does, except for a closed card.
 
+The harness can post an automatic reply into a card's comment thread before you act, and "write no reply" cannot prevent it. The card text is the answer of record: do, or correct in the card, what the automatic reply promised.
+
 ## Platform execution notes
 
 Claude Code with the claude.ai `ArtifactComments` tool, as `P5` in `SKILL.md`. Read one thread with
 `{"action": "read", "url": URL, "thread_id": <its id>}`. Resolve it with `{"action": "resolve", "url": URL, "thread_id": <its id>}`.
+
+The second form of a wake is a background task notice of type `artifact-auto-react` with the summary
+"Auto-replied to comment thread on Artifact: ...". It carries a thread id and no anchor. On any such notice, check for a
+waiting batch with one `P4` query: zero waiting means it was the echo of a handled Send. A notice whose thread id is not the
+wake thread is a comment on a card: read that thread to get the anchor, then follow "A comment on a card".
