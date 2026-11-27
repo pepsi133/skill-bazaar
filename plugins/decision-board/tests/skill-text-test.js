@@ -136,7 +136,7 @@ ok("the watch brief is filled by the script", () => {
 ok("build.md: the P1 text and the republish rules sit in its Platform execution notes; no text suggests force", () => {
   const b = read(REF, "build.md"), notes = b.slice(b.indexOf("## Platform execution notes"));
   assert.ok(b.indexOf("## Platform execution notes") > b.indexOf("## Change the page"), "last section");
-  for (const s of ["`P1`, publish:", "refused until this session has read the live version in full", "every line of the saved file", "withholds the live version while a\n  wake-comment notification is pending", "until the operator types a message in the terminal", "Never pass `force`"]) assert.ok(notes.includes(s), s);
+  for (const s of ["`P1`, publish:", "refused until this session has read every line of the saved source", "withholds the live version while a\n  wake-comment notification is pending", "until the operator types a message in the terminal", "Never pass `force`"]) assert.ok(notes.includes(s), s);
   assert.ok(!b.slice(0, b.indexOf("## Platform execution notes")).includes("Artifact"), "no tool name above the notes");
   assert.ok(!read(SKILL, "SKILL.md").includes("force"), "SKILL.md never mentions force");
 });

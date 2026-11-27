@@ -26,13 +26,18 @@ which the script reads.
 1. Republish only when the page file changes. `node S page` copies `assets/board.html` with the title set, and nothing
    else: cards, answers, guides and the config live in the database (the page reads `meta/config` live), so they never
    need a republish. A new plugin version or a new title does.
-2. A session that published the live version from this file path needs no read (measured: the next publish was not
-   refused). A session that did not, reads the live artifact first, as the Platform execution notes say: that is the
-   tool's documented rule, and it was measured at three reads for a 2335-line page. The read result states the line
-   count. So keep one session for all republishes of a board.
-3. From the plugin root (`../..` from the skill folder) run `for t in tests/*-test.*; do node "$t" || break; done`; all must pass.
-4. Run `node S page`, then republish with `P1` and `url: URL`, without `icon`. `P1` passes the `capabilities` from
-   `references/data-model.md`, which an upgrade from an older page needs.
+2. From the plugin root (`../..` from the skill folder) run `for t in tests/*-test.*; do node "$t" || break; done`; all must pass.
+3. Keep one long-lived session as the one that republishes a board. A session that published the live version, from
+   the same file path, needs no read for its next publish; the publishes of its own subagents pass too. This is measured.
+4. A session that did not publish the live version: run `node S page`, publish with `P1` and `url: URL`, without `icon`,
+   and take the refusal. It saves the full live source to a file and names it, and puts no page text in the context.
+   Read that file to its last line, merge your change onto it so no published content is lost (never rebuild from
+   memory or a truncated copy), then publish again. A second publish without that read is refused again. Do not call
+   `action: "read"` first for this: it returns about 700 lines inline on top of the saved file, and a `read` with `path`
+   does not count as viewed. Never pass `force`.
+5. `P1` passes the `capabilities` from `references/data-model.md`, which an upgrade from an older page needs.
+
+Not measured: whether a subagent can do the read and the republish for such a session so that the main context pays nothing.
 
 ## Platform execution notes
 
@@ -42,6 +47,6 @@ Claude Code with the claude.ai `Artifact` tool.
   on the syntax of the `capabilities` block and its access rules. Then `Artifact` with `file_path` the absolute path of
   `.board/board.html`, `title` the title `node S page` printed, `icon: "checklist"` (on the first publish only; leave it out on a republish, which keeps the icon), a one-sentence `description`, and
   `capabilities` from `references/data-model.md`, "Access rules". Keep the artifact private (the default).
-- A republish to an existing `url` is refused until this session has read the live version in full: `Artifact` with
-  `action: "read"` and `url: URL`, then every line of the saved file it names. The tool also withholds the live version while a
+- A republish to an existing `url` is refused until this session has read every line of the saved source of the live
+  version, as step 4 says. The tool also withholds the live version while a
   wake-comment notification is pending, until the operator types a message in the terminal. Never pass `force`.
