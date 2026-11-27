@@ -23,9 +23,15 @@ Read this only to build a board or to change or republish the page. `S`, `P1` to
 Database text reaches the page only through `textContent`, `fmtText` or `sanitizeRef`; the fields are in `SCHEMA`,
 which the script reads.
 
-1. In a session that did not publish the live version, read the live artifact first, as the Platform execution notes say.
-2. From the plugin root (`../..` from the skill folder) run `for t in tests/*-test.*; do node "$t" || break; done`; all must pass.
-3. Run `node S page`, then republish with `P1` and `url: URL`, without `icon`. `P1` passes the `capabilities` from
+1. Republish only when the page file changes. `node S page` copies `assets/board.html` with the title set, and nothing
+   else: cards, answers, guides and the config live in the database (the page reads `meta/config` live), so they never
+   need a republish. A new plugin version or a new title does.
+2. A session that published the live version from this file path needs no read (measured: the next publish was not
+   refused). A session that did not, reads the live artifact first, as the Platform execution notes say: that is the
+   tool's documented rule, and it was measured at three reads for a 2335-line page. The read result states the line
+   count. So keep one session for all republishes of a board.
+3. From the plugin root (`../..` from the skill folder) run `for t in tests/*-test.*; do node "$t" || break; done`; all must pass.
+4. Run `node S page`, then republish with `P1` and `url: URL`, without `icon`. `P1` passes the `capabilities` from
    `references/data-model.md`, which an upgrade from an older page needs.
 
 ## Platform execution notes
