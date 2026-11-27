@@ -202,7 +202,7 @@ function skipLine(dump, log) { if (dump.skipped) log(`skipped ${dump.skipped} ba
 // "guides/<id>" and "meta/config" to the version that the next write pins (1 after a create, N + 1 after a write
 // pinned to N); absent means create. pending holds the last write printed for each, for "batches/<id>" an ack (see
 // ackEntry), and the deletes of "purge/<stamp>". refreshed is the time of the last sync
-// that wrote. retired lists the ids of purged cards for good (id only; sync refuses them). purge lists the cards a purge took off the board, kept until adopt sees them gone. held lists the
+// that wrote. retired lists the ids of purged cards for good (id only; sync refuses them); seeded, the purged/<stamp> folders already read for it. purge lists the cards a purge took off the board, kept until adopt sees them gone. held lists the
 // cards that close or ack --close closed. unlogged holds the decisions.md lines of an ack whose batch still waits
 // in the last dump. Keys that later versions add are kept as they are.
 function readJson(file) {
@@ -440,16 +440,27 @@ class Run {
     }
     // The ledger of retired ids is rebuilt from the card copies of purged/<stamp>/cards/: an id there that the state does
     // not hold as a card (a card of a purge that adopt has not finished counts as gone) is retired. Safe to repeat.
-    const held = new Set(this.st.cards.map((c) => c.id).filter((id) => !(this.st.purge || []).includes(id))), seed = [];
+    // st.seeded lists the stamps already read, so a command reads only the new folders. A folder or file that cannot be
+    // read is skipped (the note is printed by check) and not marked as read.
+    const held = new Set(this.st.cards.map((c) => c.id).filter((id) => !(this.st.purge || []).includes(id))), seed = [], seeded = new Set(Array.isArray(this.st.seeded) ? this.st.seeded : []);
     const pdir = path.join(this.dir, "purged");
-    for (const st of fs.existsSync(pdir) ? fs.readdirSync(pdir) : []) {
+    this.seedSkips = [];
+    const dirs = (d) => { try { return fs.statSync(d).isDirectory() ? fs.readdirSync(d) : null; } catch (e) { return null; } };
+    const stamps = fs.existsSync(pdir) ? dirs(pdir) : [];
+    if (stamps === null) this.seedSkips.push("purged");
+    for (const st of stamps || []) {
+      if (seeded.has(st)) continue;
       const cdir = path.join(pdir, st, "cards");
-      for (const fn of fs.existsSync(cdir) && fs.statSync(cdir).isDirectory() ? fs.readdirSync(cdir) : []) {
+      const names = fs.existsSync(cdir) ? dirs(cdir) : [];
+      if (names === null) { this.seedSkips.push("purged/" + st + "/cards"); continue; }
+      for (const fn of names) {
         let o; try { o = JSON.parse(fs.readFileSync(path.join(cdir, fn), "utf8")); } catch (e) { continue; }
         if (isPlain(o) && plainId(o.id) && !held.has(o.id) && !(this.st.retired || []).includes(o.id) && !seed.includes(o.id)) seed.push(o.id);
       }
+      seeded.add(st);
     }
     if (seed.length) this.st.retired = (this.st.retired || []).concat(seed);
+    if (seeded.size) this.st.seeded = Array.from(seeded).sort();
     // A write that names a file outside this board folder's out folder (the folder was renamed, moved or copied): the
     // regular file of the same collection and name under this out folder, if there is one. Nothing else is ever named.
     const outDir = path.join(this.dir, "out"), bad = (x) => !x || x === "." || x === "..";
@@ -572,9 +583,16 @@ class Run {
   }
   put(op, collection, doc_id, data, if_version, key, also, group) { this.needConfirmed(); this.writes.push({ w: { op, collection, doc_id, if_version }, data, key, also, group }); }
   // Rows [card, answer, note, day] appended to decisions.md, with the header when the file is new.
-  logRows(rows) {
+  // dedupe: skip a row identical to the last row of the same card (a wake handled twice).
+  logRows(rows, dedupe) {
     const file = path.join(this.dir, "decisions.md"), head = fs.existsSync(file) ? "" : "| Card | Answer | Note | Date |\n|---|---|---|---|\n";
-    fs.appendFileSync(file, head + rows.map((x) => "| " + x.map(cell).join(" | ") + " |\n").join(""));
+    const line = (x) => "| " + x.map(cell).join(" | ") + " |\n";
+    if (dedupe && head === "") {
+      const have = fs.readFileSync(file, "utf8").split("\n").filter((l) => l.startsWith("| " + cell(rows[0][0]) + " |"));
+      rows = rows.filter((x) => have[have.length - 1] !== line(x).trimEnd());
+    }
+    if (!rows.length) return;
+    fs.appendFileSync(file, head + rows.map(line).join(""));
   }
   // decisions.md: the lines of every acked batch that the dump no longer lists as waiting, once. Absence counts as
   // handled, so a failed dump must never reach this: its callers, read and adopt, run only with --dumped.
@@ -865,7 +883,7 @@ function cmdSync(a, log) {
     if (f.source && !allow && !list.some((c) => P.isObj(c) && c.status !== "closed")) fail(`${f.file}: no open cards. With --source ${f.source} it would close every card of that source. If the fetch held every row, rerun with --allow-close; else fetch again`);
     if (f.source) list = list.filter((c) => {
       if (!(P.isObj(c) && typeof c.id === "string" && retired.has(c.id))) return true;
-      log(`note: skipped ${qid(c.id)}: this id was purged and is retired`);
+      log(`note: skipped ${qid(c.id)}: this id was purged and is retired. If the source shows the item open again, post it under a new id, such as ${c.id}-2`);
       return false;
     });
     list.forEach((c) => {
@@ -987,14 +1005,14 @@ function cmdComment(a, log) {
   const anchor = one(a, "anchor");
   if (one(a, "note") !== "-" || !anchor) fail("comment: give --anchor '<the anchor>' and --note - with the comment text on the standard input");
   const text = fs.readFileSync(0, "utf8").trim();
-  const r = new Run(a), stand = standingRe(r.config ? r.config.standing : undefined), m = /^#(card-[A-Za-z0-9_-]*)(?=$|[ >])/.exec(anchor), id = m ? P.cardIdOf(m[1]) : "", c = id && r.card(id);
+  const r = new Run(a), stand = standingRe(r.config ? r.config.standing : undefined), m = /(?:^|[\s>])#(card-[A-Za-z0-9_-]*)(?=$|[\s>])/.exec(anchor), id = m ? P.cardIdOf(m[1]) : "", c = id && r.card(id);
   const nk = P.noteKind(text), flags = [], f = !nk ? "[no-response]" : c ? noteFlag("", text, P.optionsOf(P.coerce("item", c)).length) : "";
   if (f) flags.push(f);
   { const rf = ruleFlag(flags, c, text, stand); if (rf) flags.push(rf); }
   if (id && !c) flags.push("[missing]"); else if (c && c.status === "closed") flags.push("[closed]");
   const hint = flags.includes("[closed]") ? "(the card is closed: act on the note only if it still applies)" : lineHint(flags, a);
   log(`${id ? qid(id) + '  ""' : "note"}  ${q(text)}${flags.length ? "  " + flags.join(" ") : ""}  ${hint}`);
-  if (c && c.status !== "closed" && nk === "answer") r.logRows([[id, "", text, P.dayIn(nowMs(), P.cfg.tz)]]);
+  if (c && c.status !== "closed" && nk === "answer") r.logRows([[id, "", text, P.dayIn(nowMs(), P.cfg.tz)]], true);
 }
 
 // ---- read. Every database text goes through q(), and an id that is not a plain id too, so no value can forge a line.
@@ -1828,6 +1846,7 @@ function cmdCheck(a, out) {
     count[st] = (count[st] || 0) + 1;
   });
   log(`state ${path.relative(process.cwd(), r.file) || r.file}: cards ${r.st.cards.length} (${Object.entries(count).map(([k, v]) => k + " " + v).join(", ") || "none"}); times in ${P.cfg.tz}${(r.st.retired || []).length ? `; retired ids ${r.st.retired.length}` : ""}`);
+  (r.seedSkips || []).forEach((x) => log(`note: ${x} cannot be read, so its purged ids are not retired from it`));
   configLines(r.load).forEach((l) => log(l));
   const uf = r.load.files[0], ut = uf.exists ? inGitTree(uf.file) : "";
   if (ut) log(`note: the user config ${tilde(uf.file)} is inside the git work tree ${ut}: keep it out of every repository`);

@@ -3324,4 +3324,52 @@ ok("watch: a second call before the first poll prints the unpassed status write 
   assert.ok(r.lines.indexOf("--- brief") > r.lines.findIndex((l) => l.startsWith("batch 1 of 1")));
   assert.ok(r.lines[0].includes("only if this session has not started a watcher"));
 });
+ok("pinned: a cards write with no known version after an earlier cards write is refused, with the adopt cards line", () => {
+  const b = fresh();
+  assert.equal(cmd(b, "close", "disk-size").code, 0);
+  setState(b, (st) => { delete st.next.cards; });
+  const r = sync(b, [Object.assign({}, NEED, { id: "brand-new", title: "New?" })]);
+  assert.equal(r.code, 1, r.text);
+  const i = r.lines.findIndex((l) => /^sync: nothing written/.test(l));
+  assert.ok(i >= 0, r.text);
+  assert.match(r.lines[i], /^sync: nothing written\. This state does not know the version of cards\/main, and the board holds cards from an earlier write\.$/);
+  assert.match(r.lines[i + 1], /^Run: rm -rf .*, then .*, then node .* adopt cards --dump .* --dumped --reply -/);
+});
+ok("comment: a handled wake twice logs the answer once; the leading and the inner #card-<id> anchor shapes work", () => {
+  const b = fresh();
+  setState(b, (st) => { st.cards.push(Object.assign({}, st.cards[0], { id: "macos-test" })); });
+  const go = (anchor, text) => spawnSync(process.execPath, [SELF, "comment", "--anchor", anchor, "--note", "-", "--state", b.state], { input: text, encoding: "utf8", env: Object.assign({}, process.env, { BOARD_TEST: "1", BOARD_NOW: "2026-01-05T10:00:00Z" }) }).stdout.trimEnd();
+  const real = "#card-macos-test > div:nth-of-type(8) > div:nth-of-type(1) > pre:nth-of-type(1)";
+  assert.match(go(real, "do it now"), /^macos-test  ""  "do it now"/);
+  go(real, "do it now");
+  const md = path.join(b.board, "decisions.md"), rows = () => fs.readFileSync(md, "utf8").split("\n").filter((l) => l.includes("do it now")).length;
+  assert.equal(rows(), 1, "the same comment twice is one row");
+  go(real, "do it later");
+  assert.equal(fs.readFileSync(md, "utf8").split("\n").filter((l) => l.startsWith("| macos-test")).length, 2);
+  assert.match(go("body > #card-macos-test > p", "do it now"), /^macos-test  ""/);
+  assert.match(go("div > p", "do it now"), /^note  /);
+});
+ok("seed: a stray file or an unreadable folder in purged/ does not kill the board; check names it; read stamps are not read again", () => {
+  const b = fresh();
+  fs.writeFileSync(path.join(b.board, "purged"), "stray");
+  let r = cmd(b, "check");
+  assert.equal(r.code, 0, r.text);
+  assert.ok(r.lines.some((l) => /^note: purged cannot be read/.test(l)), r.text);
+  fs.rmSync(path.join(b.board, "purged"));
+  const d = path.join(b.board, "purged", "20260101T000000"); fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, "cards"), "stray");              // cards is a file, not a folder
+  r = cmd(b, "check");
+  assert.equal(r.code, 0, r.text);
+  assert.ok(r.lines.some((l) => /^note: purged\/20260101T000000\/cards cannot be read/.test(l)), r.text);
+  fs.rmSync(path.join(d, "cards")); fs.mkdirSync(path.join(d, "cards"));
+  fs.writeFileSync(path.join(d, "cards", "x.json"), JSON.stringify({ id: "gone-1" }));
+  cmd(b, "check");
+  assert.deepEqual([state(b).retired, state(b).seeded], [["gone-1"], ["20260101T000000"]]);
+  fs.writeFileSync(path.join(d, "cards", "y.json"), JSON.stringify({ id: "gone-2" }));
+  cmd(b, "check");
+  assert.deepEqual(state(b).retired, ["gone-1"], "a stamp already seeded is not read again");
+  setState(b, (st) => { delete st.seeded; });
+  cmd(b, "check");
+  assert.deepEqual(state(b).retired.sort(), ["gone-1", "gone-2"], "an older state without the stamps reads all again");
+});
 removeTmp(tmp);

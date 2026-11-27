@@ -649,7 +649,7 @@ ok("retired ids: a --source file skips a retired row with a note, the rest syncs
   apply(b, ok2(b, "adopt"));
   const r = sync(b, [yn("old-dns", { source: "infra" }), yn("new-one", { source: "infra" }), yn("disk-size", { source: "infra" })], "--source", "infra");
   assert.equal(r.code, 0, r.text);
-  assert.ok(r.lines.includes("note: skipped old-dns: this id was purged and is retired"), r.text);
+  assert.ok(r.lines.includes("note: skipped old-dns: this id was purged and is retired. If the source shows the item open again, post it under a new id, such as old-dns-2"), r.text);
   assert.ok(card(b, "new-one"), "new-one"); assert.ok(!card(b, "old-dns"), "old-dns");
 });
 ok("retired ids: the id of a closed card that is still on the board is allowed; a state without the ledger works", () => {
