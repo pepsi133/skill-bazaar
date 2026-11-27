@@ -492,6 +492,14 @@ class Run {
   // document that this state never wrote), else a create.
   pinned(op, collection, id, data, dumped, also, group) {
     const key = collection === "cards" ? "cards" : collection + "/" + id;
+    // A cards write with no known version, after an earlier cards write or ack: the board is ahead of this state
+    // (adopt on a dump with no cards forgets the pin). Pinning to 1 would lie; adopt cards pins it anew. A first
+    // create (nothing pending) stays a create.
+    if (key === "cards" && op !== "delete" && this.st.next.cards === undefined && dumped === undefined && !this.recover && this.st.pending.cards !== undefined) {
+      const ctx = this.ctx();
+      fail([`${this.a._[0]}: nothing written. This state does not know the version of cards/main, and the board holds cards from an earlier write.`,
+        `Run: rm -rf ${ctx.dump}, then ${dumpCalls("cards")}, then node ${SELF} adopt cards --dump ${ctx.dump} --dumped --reply -${ctx.state}`]);
+    }
     const v = this.st.next[key] !== undefined ? this.st.next[key] : dumped;
     this.put(op, collection, id, data, v, key, also, group);
     if (op === "delete") delete this.st.next[key]; else this.st.next[key] = v === undefined ? 1 : v + 1;
@@ -881,7 +889,7 @@ function cmdSync(a, log) {
   // A card in its source's file again is no longer one that its source closed: an undo of its control reopens it.
   const srcBack = new Set(cards.filter(({ c, f }) => f.source && P.isObj(c)).map(({ c }) => c.id));
   if (r.st.src_closed) r.st.src_closed = r.st.src_closed.filter((id) => !srcBack.has(id));
-  let dropped = 0;
+  let dropped = [];
   for (const { c, f } of cards) {
     const ex = r.card(c.id), old = ex ? plain(P.coerce("item", ex)) : null, doc = { id: c.id };
     for (const k of Object.keys(S.item)) if (k !== "id" && !MANAGED.includes(k) && c[k] !== undefined) doc[k] = c[k];
@@ -909,7 +917,7 @@ function cmdSync(a, log) {
     if (doc.status === "open" && lower(doc.source) !== "rules" && !(Array.isArray(doc.links) && doc.links.length)) noLink.push(c.id);
     if (old && old.status === "closed" && doc.status === "open") reopened.push(c.id);
     doc.rev = old ? old.rev + (content || back ? 1 : 0) : 1;
-    if (old && ex.result) { if (doc.rev === old.rev) { doc.result = ex.result; doc.result_at = ex.result_at; } else dropped++; }
+    if (old && ex.result) { if (doc.rev === old.rev) { doc.result = ex.result; doc.result_at = ex.result_at; } else dropped.push(c.id); }
     doc.created = (old && old.created) || t;
     doc.updated = t;
     if (ex) r.st.cards[r.st.cards.indexOf(ex)] = doc; else r.st.cards.push(doc);
@@ -924,7 +932,7 @@ function cmdSync(a, log) {
   const size = JSON.stringify(r.cardsDoc()).length;
   if (size > MAX_DOC) fail(`sync: the cards document would be ${size} characters, over ${MAX_DOC}. Nothing changed. Close and purge old cards first`);
   log(`sync: ${n.new} new, ${n.rev} changed (rev up), ${n.changed} changed (same rev), ${n.same} unchanged, ${closed.length} closed${closed.length ? " (" + closed.join(", ") + ")" : ""}` +
-    (reopened.length ? `, ${reopened.length} reopened (${reopened.join(", ")})` : "") + (dropped ? `, ${dropped} results dropped (rev up)` : ""));
+    (reopened.length ? `, ${reopened.length} reopened (${reopened.join(", ")})` : "") + (dropped.length ? `, ${dropped.length} results dropped (rev up: ${dropped.join(", ")})` : ""));
   if (noLink.length && P.cfg.link_hosts.length) log(`note: no link: ${noLink.length} cards`);
   warn.slice(0, 3).forEach((l) => log(l));
   if (warn.length > 3) log(`warning: and ${warn.length - 3} more drafts that start with a label`);
@@ -1167,7 +1175,7 @@ function cmdRead(a, log) {
       if (stand.test(nb.text)) nflags.push("[standing]");
       log(`  note ${qid(id)}${nb.item ? "  item " + q(nb.item) : ""}  ${q(nb.text)}${nflags.length ? "  " + nflags.join(" ") : ""}${sent ? "  " + hint(lineHint(nflags, a)) : ""}`);
     }
-    if (sent && r.st.pending["batches/" + b.id]) log("  " + pushHint(b.id, r));
+    if (sent && r.st.pending["batches/" + b.id]) log("  " + (r.unc.has("batches/" + b.id) ? pushHint(b.id, r) : staleHint(b.id, a, r)));
     else if (sent) log(`  ${lines && !live ? "nothing to act on here. " : ""}when handled: node ${SELF} ack ${qid(b.id)} --dump ${shq(path.resolve(one(a, "dump")))}${stateArg(a)}`);
   }
   r.finish(() => {});
@@ -1176,6 +1184,9 @@ function cmdRead(a, log) {
 // ack and read: the line for a batch whose ack this state printed but the dump does not show as handled.
 // bid is a plain id: ack checks its argument, and readDump lets only plain batch ids in.
 const pushHint = (bid, r) => `ack ${bid}: its write is printed but not confirmed. Run: node ${SELF} push batches/${bid}${r.ctx().state}`;
+// read: a listed batch whose ack array is confirmed. Most likely the dump is stale; the push stays for an array that
+// was confirmed without being passed.
+const staleHint = (bid, a, r) => `ack ${bid}: passed already. If the dump still lists it as waiting, the dump is stale: rm -rf ${r.ctx().dump}, then P4, then read again. Only if you never passed its array: Run: node ${SELF} push batches/${bid}${r.ctx().state}`;
 // Card ids that a command prints inside a command line: plain ids only, else one refusal that shows the id quoted.
 function plainCardIds(ids, cmd) { const bad = ids.find((id) => !plainId(id)); if (bad !== undefined) fail(`${cmd}: ${q(bad)} is not a card id`); }
 // ---- ack: an update of batches/<id> to status "handled", pinned to version 1 (the page writes a batch once, with

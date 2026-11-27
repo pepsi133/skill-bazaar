@@ -2249,7 +2249,7 @@ ok("sync: a card file with result is refused; a resync keeps the result; a rev r
   apply(b, r);
   assert.deepEqual([card(b, "k").result, card(b, "k").result_at], ["done it", T0]);
   r = sync(b, [yn("k", { priority: "now", title: "k again?" })]);
-  assert.ok(r.lines[0].endsWith(", 1 results dropped (rev up)"), r.lines[0]);
+  assert.ok(r.lines[0].endsWith(", 1 results dropped (rev up: k)"), r.lines[0]);
   apply(b, r);
   assert.deepEqual([card(b, "k").rev, "result" in card(b, "k"), "result_at" in card(b, "k")], [2, false, false]);
 });
@@ -2259,7 +2259,7 @@ ok("sync: a dismissed card that returns on a new input drops its result", () => 
   ackCtl(b, { "tracker-7": { rev: 1, dismiss: "on", keep: KEEP0 } }, "--result", "tracker-7", "x");
   assert.equal(card(b, "tracker-7").result, "x");
   const r = syncT7(b, { input: "i2" });
-  assert.ok(r.lines[0].includes("1 reopened (tracker-7)") && r.lines[0].endsWith(", 1 results dropped (rev up)"), r.lines[0]);
+  assert.ok(r.lines[0].includes("1 reopened (tracker-7)") && r.lines[0].endsWith(", 1 results dropped (rev up: tracker-7)"), r.lines[0]);
   assert.equal("result" in card(b, "tracker-7"), false);
 });
 // watch: a board with the wake config x (tz UTC) and the link stored by check --url.

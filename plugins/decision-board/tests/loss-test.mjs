@@ -240,8 +240,9 @@ ok("a refused ack: the reprinted batch update is refused too because another ses
   assert.deepEqual(now.lines, [`batches/${ACKED}: the board holds the last write`, `decisions.md: the answers of ${ACKED}`, "no writes", cardsLine(b, "Now:")], now.text);
   // A sync before adopt cards cannot pin the other writer's version.
   const s = sync(b, [yn("mine")]);
-  assert.throws(() => apply(b, s), /if_version is required/);
+  assert.ok(s.code !== 0 && s.text.includes(" adopt cards --dump ") && writesOf(s.lines).length === 0, "the sync refuses and names adopt cards: " + s.text);
   followCards(b, now, "Now:");
+  apply(b, sync(b, [yn("mine")]));
   settled(b, { [ACKED]: 2 }, ["disk-size"], ["other-card", "mine"]);
 });
 ok("the batch handled elsewhere, a dump without cards: Now: adopt cards; a sync in between cannot pin the other writer's version", () => {
@@ -252,8 +253,9 @@ ok("the batch handled elsewhere, a dump without cards: Now: adopt cards; a sync 
   const now = adoptNoCards(b, "batches/" + ACKED);
   assert.equal(now.lines[now.lines.length - 1], cardsLine(b, "Now:"), now.text);
   const s = sync(b, [yn("mine")]);
-  assert.throws(() => apply(b, s), /if_version is required/, "one other write meets the ack's pin: the sync must not land on it");
+  assert.ok(s.code !== 0 && s.text.includes(" adopt cards --dump ") && writesOf(s.lines).length === 0, "the sync must not pin the other writer's version: " + s.text);
   followCards(b, now, "Now:");
+  apply(b, sync(b, [yn("mine")]));
   settled(b, { [ACKED]: 2 }, ["disk-size"], ["other-card", "mine"]);
 });
 ok("a refused ack: adopt batches/<id> twice before applying still names adopt cards", () => {
@@ -270,13 +272,14 @@ ok("a refused ack: a sync before adopt cards is refused by the board and leads t
   const ad = refusedAck(b, (raw) => { raw.version += 1; raw.data.cards.push(OTHER); });
   apply(b, ad);
   const s = sync(b, [yn("mine")]);
-  assert.equal(s.code, 0, s.text);
   // The ack's pin assumed its cards landed; that version is now the other writer's. Until a dump shows the cards,
-  // a cards write is a create, which the board refuses.
-  assert.throws(() => apply(b, s), /if_version is required/, "the sync cannot pin the other writer's version");
-  assert.ok(s.lines.some((l) => l.startsWith("if refused: ") && l.includes(" adopt cards --dump ")), s.text);
+  // this state does not know the cards version: the sync refuses, writes nothing and names adopt cards.
+  assert.ok(s.code !== 0 && writesOf(s.lines).length === 0, s.text);
+  assert.ok(s.text.includes(" adopt cards --dump ") && s.text.includes("P2 cards with versions"), s.text);
   const ac = ok2(b, "adopt", "cards");
   apply(b, ac);
+  cmd(b, "confirm");
+  apply(b, sync(b, [yn("mine")]));
   settled(b, { [ACKED]: 2 }, ["disk-size"], ["other-card", "mine"]);
 });
 ok("a later refused ack without --close names no adopt cards after the close landed and the board moved", () => {
@@ -441,6 +444,15 @@ function recover(b) {
 // so a single other write meets it exactly, a known limit. push and the extra writes of a pending ack pin the last
 // printed cards pin instead, which a single other write already moved past.
 const bumpOther = (b, n = 2) => edit(path.join(b.db, "cards", "main.json"), (raw) => { raw.version += n; raw.data.cards.push(OTHER); });
+ok("read: a batch whose ack is confirmed but still listed as waiting: the line says passed already and the dump is stale", () => {
+  const b = fresh();
+  dumped(b, "ack", ACKED);
+  cmd(b, "confirm");                                             // the board never got it, so the dump still lists it
+  const lines = ok2(b, "read").lines.filter((l) => l.includes(`ack ${ACKED}`));
+  assert.equal(lines.length, 1, lines.join("\n"));
+  assert.ok(lines[0].includes("passed already") && lines[0].includes("the dump is stale") && lines[0].includes("then P4"), lines[0]);
+  assert.ok(!lines[0].includes("not confirmed"), lines[0]);
+});
 ok("a lost ack --close, then exactly one other write: the push is refused, adopt merges, the other writer's card stays", () => {
   const b = fresh();
   const r = dumped(b, "ack", ACKED, "--close", "disk-size");     // the array is never applied

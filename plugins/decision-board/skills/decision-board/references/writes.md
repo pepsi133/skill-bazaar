@@ -17,6 +17,10 @@ the last printed one is unconfirmed:
    array, pass it and confirm; if it says the board holds the write, nothing is left to pass.
 3. The reply was lost, or you do not know whether you passed the array: run the `if the reply is lost:` line,
    `node S push <key>`. It prints the same array again. Pass it, then confirm. If the board refuses it because it
-   already holds the write, take way 2.
+   already holds the write, take way 2. A pushed array can carry an old cards pin: pass it whole, never part of it.
+   If the board refuses it, take way 2 with a real dump. Never edit an `if_version` and never write a reply by hand.
 
 A refusal names every unconfirmed key. Do the steps for each key, then run the command again.
+
+`read` can list a batch with a line that says its ack was passed already. The ack is not lost: the dump is stale (a
+file of an old `P4` is still in `.board/dump`). Run `rm -rf .board/dump`, `P4` again, then `read`.
