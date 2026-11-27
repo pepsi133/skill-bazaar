@@ -71,14 +71,7 @@ starting with `--`. Before a step that waits for a confirmation in the terminal,
 
 ## Guides
 
-1. Read `references/guides.md` before your first guide in a session. Write the guide as Markdown,
-   for example `.board/status.md`: `# Title`, then one `## ` heading per section.
-2. Dump `guides` with versions. Run
-   `node S guide .board/status.md --id status --kind status --dump .board/dump --reply -`
-   and pass the array. `--kind text` is for steps; `--item <card id>` links a card.
-
-When a guide's work is done, run the same command with `--archive` (or `--delete`) in place of the
-file, pass the array.
+To post, change, archive or delete a guide, read `references/guides.md` and follow it.
 
 ## Operator rules
 

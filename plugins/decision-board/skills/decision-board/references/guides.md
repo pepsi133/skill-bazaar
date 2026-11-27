@@ -3,6 +3,15 @@
 A guide is a page in its own tab: steps, an explanation, reference material or your status. It
 asks nothing; a question goes on a card.
 
+## Post a guide
+
+1. Write the guide as Markdown, for example `.board/status.md`: `# Title`, then one `## ` heading per section.
+2. Dump `guides` with versions. Run
+   `node S guide .board/status.md --id status --kind status --dump .board/dump --reply -`
+   and pass the array. `--kind text` is for steps; `--item <card id>` links a card.
+3. When the work of a guide is done, run the same command with `--archive` (or `--delete`) in place of the
+   file, and pass the array.
+
 ## The Markdown file
 
 - The first line `# Title` sets the tab label; keep it short. Without it the label is the id.
