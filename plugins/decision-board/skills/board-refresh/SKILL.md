@@ -15,7 +15,9 @@ description: Refresh the cards of a decision board from outside sources, such as
    states its total, compare it with your count and pass it as `--min-rows`. A CLI that pages by
    default (`gh issue list` returns 30 rows and states no total) needs its own limit flag, or a short
    fetch closes cards. Rows stay as fetched: every change goes through the map or an override. A source that
-   cannot be read is left out of that `sync` run; never sync it from an empty file.
+   cannot be read is left out of that `sync` run; never sync it from an empty file. Mark it with
+   `node S failed <source> --reason "<why>"` and pass the array: the board then names the source, and
+   its cards stay. `references/triage.md` of the decision-board skill has the rules.
 2. **Write the map** (next section), with the `id` of each entry of `tags` and `priorities` in
    `.board/config.merged.json`. Run `node S check` first only when that file does not exist.
    For a new source, read `references/maps.md` first.
@@ -42,6 +44,8 @@ description: Refresh the cards of a decision board from outside sources, such as
    closed until its content changes; one the operator dismissed or marked done stays closed until its
    content or its `input` changes, and one set to Not ours until the operator assigns it again;
    `"status": "closed"` in an override keeps any card closed.
+   After its summary, `sync` names the new, changed, resolved and returned items of the source in
+   `events:` lines. `references/triage.md` of the decision-board skill explains them.
 
 ## The map file
 
@@ -62,7 +66,8 @@ a row field. A dotted name reaches into an object (`author.login`) and over a li
 prints `note: <key>: due not read`), `summary` (a row field, cut to 300 characters), `draft` (a row field,
 kept byte for byte), `input` (the field that changes when the item gets new activity, for example
 `updated_at`: a card the operator dismissed or marked done comes back when it changes), and `rows` (the
-field that holds the list when the export wraps it). A rule matches when the field, or an element of it,
+field that holds the list when the export wraps it). The map must set `input` to a field that changes on
+every real change of the item, because a card with no marker falls back to its content. A rule matches when the field, or an element of it,
 equals a value, case ignored. `created` takes a date (also `YYYYMMDD`), an ISO
 timestamp, or epoch seconds or milliseconds from 1,000,000,000 up. The url must be `https:` on a host of `link_hosts`.
 A chat source (Teams, Slack) has no due date: leave out `due` and the groups place its cards by priority;

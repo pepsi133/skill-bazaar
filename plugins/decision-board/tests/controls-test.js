@@ -257,4 +257,25 @@ P.applyConfig({ tz: "UTC" });
     assert.equal("assign" in next.controls.a, false, JSON.stringify(next.controls.a));
   });
   T.applyConfig({ tz: "UTC" });
+  // A Send of controls only, for two cards. The id valueOf is a valid id and also a name on Object.prototype.
+  const w3 = [];
+  const U = load({ lastDoc: new Map(), idStamp: () => "20261113T120000+0000", rid: () => "abcd", nowStamp: () => "2026-11-13T12:00:00.000+00:00",
+    enqueue: (k, fn) => Promise.resolve().then(fn),
+    db: { doc: (p) => ({ set: (d) => { w3.push([p, JSON.parse(JSON.stringify(d))]); return Promise.resolve(); }, update: () => Promise.resolve() }) } },
+    cut("  function sendGroup(s)", "  function send()"));
+  U.applyConfig(CONF()); U.setCtlDay("2026-11-13");
+  for (const id of ["b", "valueOf"]) {
+    U.items.set(id, U.coerce("item", { id, title: "Q", options: ["Yes", "No"], status: "open" }));
+    U.resp.set(id, U.withControls(null, id, { assign: "jane" }, 1, "2026-11-13T11:00:00.000+00:00"));
+  }
+  assert.equal(U.unsentCount(), 2);
+  await U.sendGroup(U.sendable());
+  ok("a Send of controls only marks each card, also a card whose id is a name on Object.prototype", () => {
+    assert.deepEqual(w3.find(([p]) => p.startsWith("batches/"))[1].controlIds, ["b", "valueOf"]);
+    assert.deepEqual(w3.filter(([p]) => p.startsWith("responses/")).map(([p]) => p), ["responses/b", "responses/valueOf"]);
+    for (const id of ["b", "valueOf"]) assert.equal(U.resp.get(id).controls_sent.assign, "jane", id);
+    assert.deepEqual([plain(U.sendable().c), U.unsentCount()], [[], 0]);
+    assert.equal(typeof Object.prototype.valueOf.ctl, "undefined", "nothing was written on a built-in function");
+  });
+  U.applyConfig({ tz: "UTC" });
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -32,7 +32,7 @@ function fresh(withState = true) {
 function sh(...argv) { const lines = []; const code = run(argv, (l) => lines.push(...String(l).split("\n"))); return { code, lines, text: lines.join("\n") }; }
 // Every write command carries --confirmed here: a test passes its arrays by apply or by hand, and the refusal
 // tests of "unconfirmed" use strict, which does not.
-const CONFIRMS = new Set(["check", "sync", "close", "ack", "status", "watch", "guide", "purge"]);
+const CONFIRMS = new Set(["check", "sync", "close", "ack", "status", "watch", "guide", "purge", "failed"]);
 const strict = (b, ...argv) => sh(...argv, "--state", b.state);
 const cmd = (b, ...argv) => strict(b, ...argv, ...(CONFIRMS.has(argv[0]) ? ["--confirmed"] : []));
 // A dump as an agent makes it: the data-only files; the reply lines of the dump call go to a reply file that the
@@ -672,6 +672,114 @@ ok("retired ids: the ledger is seeded from purged/<stamp>/cards; a card on the b
   const s = sync(b, [yn("long-gone")]);
   assert.deepEqual([s.code, s.lines[0]], [1, "long-gone: this id was purged; choose a new id"]);
   assert.equal(sync(b, [yn("disk-size", { title: "Again?" })]).code, 0);
+});
+// The failed marks of the state and of the board differ after a lost reply. adopt cards compares both lists.
+const marksOf = (b) => (doc(b, "cards", "main").data.failed || []).map((x) => x.source);
+const stateMarks = (b) => (JSON.parse(fs.readFileSync(b.state, "utf8")).failed || []).map((x) => x.source);
+const HOLDS = /^cards: the board holds this state's cards, version \d+$/;
+// After adopt cards the state knows the cards version: a sync writes and the board takes it.
+function syncLands(b, list, ...more) {
+  const s = sync(b, list, ...more);
+  assert.equal(s.code, 0, s.text);
+  assert.equal(apply(b, s).length, 1, s.text);
+  strict(b, "confirm");
+}
+ok("failed <source>, the reply lost and the write on the board: adopt cards writes nothing and keeps the mark", () => {
+  const b = fresh();
+  apply(b, sync(b, [yn("a"), yn("b")], "--source", "mail"));
+  apply(b, cmd(b, "failed", "mail", "--reason", "timeout"));          // on the board, never confirmed
+  assert.deepEqual([marksOf(b), stateMarks(b)], [["mail"], ["mail"]]);
+  assert.match(strict(b, "sync", "nofile.json").text, /confirm/, "a write command waits for the confirm");
+  const ad = ok2(b, "adopt", "cards");
+  assert.match(ad.lines[0], HOLDS, ad.text);
+  assert.equal(writesOf(ad.lines).length, 0, ad.text);
+  assert.deepEqual([marksOf(b), stateMarks(b)], [["mail"], ["mail"]]);
+  assert.deepEqual(strict(b, "failed").lines, ['failed: mail since 2026-02-01T12:00:00+00:00  "timeout"  2 open cards kept']);
+  syncLands(b, [yn("x")], "--source", "tracker");
+  assert.deepEqual(marksOf(b), ["mail"], "a later write of another source keeps the mark");
+});
+ok("failed <source>, the write lost: adopt cards writes the mark again; no card changes", () => {
+  const b = fresh();
+  apply(b, sync(b, [yn("a"), yn("b")], "--source", "mail"));
+  const before = JSON.stringify(doc(b, "cards", "main").data.cards);
+  cmd(b, "failed", "mail", "--reason", "timeout");                    // printed, never on the board
+  assert.deepEqual([marksOf(b), stateMarks(b)], [[], ["mail"]]);
+  const ad = ok2(b, "adopt", "cards");
+  assert.ok(!ad.lines.some((l) => HOLDS.test(l)) && ad.lines.some((l) => /^cards: write again, pinned to version \d+$/.test(l)), ad.text);
+  assert.equal(apply(b, ad).length, 1);
+  strict(b, "confirm");
+  assert.deepEqual(marksOf(b), ["mail"]);
+  assert.equal(JSON.stringify(doc(b, "cards", "main").data.cards), before);
+  assert.match(ok2(b, "adopt", "cards").lines[0], HOLDS);
+});
+ok("failed --clear, the reply lost and the write on the board: adopt cards writes nothing and the mark stays gone", () => {
+  const b = fresh();
+  apply(b, sync(b, [yn("a"), yn("b")], "--source", "mail"));
+  apply(b, cmd(b, "failed", "mail", "tracker"));
+  apply(b, cmd(b, "failed", "--clear", "mail"));                      // on the board, never confirmed
+  assert.deepEqual([marksOf(b), stateMarks(b)], [["tracker"], ["tracker"]]);
+  const ad = ok2(b, "adopt", "cards");
+  assert.match(ad.lines[0], HOLDS, ad.text);
+  assert.equal(writesOf(ad.lines).length, 0, ad.text);
+  assert.deepEqual([marksOf(b), stateMarks(b)], [["tracker"], ["tracker"]]);
+  // The last mark: the board document then has no failed key, and the state has none.
+  apply(b, cmd(b, "failed", "--clear", "tracker"));
+  const ad2 = ok2(b, "adopt", "cards");
+  assert.match(ad2.lines[0], HOLDS, ad2.text);
+  assert.ok(!("failed" in doc(b, "cards", "main").data) && !stateMarks(b).length);
+});
+ok("failed --clear, the write lost: adopt cards writes the cards without the mark; the cards of the source stay open", () => {
+  const b = fresh();
+  apply(b, sync(b, [yn("a"), yn("b")], "--source", "mail"));
+  apply(b, cmd(b, "failed", "mail", "tracker"));
+  cmd(b, "failed", "--clear", "mail");                                // printed, never on the board
+  assert.deepEqual([marksOf(b), stateMarks(b)], [["mail", "tracker"], ["tracker"]]);
+  const ad = ok2(b, "adopt", "cards");
+  assert.ok(!ad.lines.some((l) => HOLDS.test(l)) && ad.lines.some((l) => /^cards: write again, pinned to version \d+$/.test(l)), ad.text);
+  assert.equal(apply(b, ad).length, 1);
+  strict(b, "confirm");
+  assert.deepEqual([marksOf(b), stateMarks(b)], [["tracker"], ["tracker"]]);
+  assert.deepEqual(doc(b, "cards", "main").data.cards.filter((c) => c.source === "mail").map((c) => [c.id, c.status]), [["a", "open"], ["b", "open"]]);
+  // The clear of the last mark, lost: the write again drops the failed key from the board.
+  cmd(b, "failed", "--clear", "tracker");
+  assert.equal(apply(b, ok2(b, "adopt", "cards")).length, 1);
+  strict(b, "confirm");
+  assert.ok(!("failed" in doc(b, "cards", "main").data) && !stateMarks(b).length);
+  syncLands(b, [yn("a"), yn("b"), yn("c")], "--source", "mail");
+});
+ok("adopt cards, push and confirm keep the failed marks and the events of the state; the board keeps its marks", () => {
+  const b = fresh(), st = () => JSON.parse(fs.readFileSync(b.state, "utf8")), kept = () => JSON.stringify([st().failed, st().events]);
+  syncLands(b, [yn("a"), yn("b")], "--source", "mail");
+  syncLands(b, [yn("a"), yn("b"), yn("c")], "--source", "mail");
+  apply(b, cmd(b, "failed", "tracker", "--reason", "timeout"));
+  const want = kept();
+  assert.deepEqual([st().failed.map((x) => x.source), st().events.mail.map((e) => Object.keys(e).filter((k) => k !== "at"))], [["tracker"], [["baseline"], ["new"]]]);
+  // confirm, with a write that waits and with none.
+  assert.match(strict(b, "confirm").lines[0], /^confirm: cards confirmed$/);
+  assert.deepEqual(strict(b, "confirm").lines, ["confirm: nothing waits for a confirmation"]);
+  assert.equal(kept(), want);
+  // push cards prints the last write again: the document in it carries the marks.
+  const p = strict(b, "push", "cards");
+  assert.deepEqual(writesOf(p.lines).flat().map((w) => (JSON.parse(fs.readFileSync(w.file_path, "utf8")).failed || []).map((x) => x.source)), [["tracker"]], p.text);
+  assert.equal(kept(), want);
+  strict(b, "confirm");
+  // adopt cards while the board holds the cards of the state.
+  assert.match(ok2(b, "adopt", "cards").lines[0], HOLDS);
+  assert.equal(kept(), want);
+  // Another writer added a card and wrote the document without the marks: adopt cards merges the card and writes
+  // the marks again. The state keeps both keys.
+  edit(path.join(b.db, "cards", "main.json"), (raw) => { raw.version += 1; raw.data.cards.push(OTHER); delete raw.data.failed; });
+  assert.deepEqual(marksOf(b), []);
+  const ad = ok2(b, "adopt", "cards");
+  assert.ok(ad.lines.includes("cards: added from the board other-card"), ad.text);
+  assert.equal(apply(b, ad).length, 1, ad.text);
+  strict(b, "confirm");
+  assert.deepEqual([marksOf(b), kept(), !!card(b, "other-card")], [["tracker"], want, true]);
+  // The events are still printed, and a sync after the adopt reports against them.
+  assert.equal(strict(b, "sync", "--events").lines.filter((l) => /^events: mail sync of /.test(l)).length, 2);
+  const s = sync(b, [yn("a"), yn("b"), yn("c"), yn("d")], "--source", "mail");
+  assert.ok(s.lines.includes("events: mail new 1: d") && s.lines.includes("events: 2 earlier syncs of mail wait, see sync --events"), s.text);
+  assert.deepEqual(stateMarks(b), ["tracker"]);
 });
 removeTmp(tmp);
 if (failed) { console.log(failed + " of " + n + " failed"); process.exitCode = 1; }

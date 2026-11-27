@@ -31,17 +31,17 @@ which the script reads.
    need a republish. A new plugin version or a new title does.
 3. From the plugin root (`../..` from the skill folder) run `for t in tests/*-test.*; do node "$t" || break; done`; all must pass.
 4. Keep one long-lived session as the one that republishes a board. A session that published the live version, from
-   the same file path, needs no read for its next publish; the publishes of its own subagents pass too. This is measured.
+   the same file path, needs no read for its next publish; the publishes of its own subagents pass too.
 5. A session that did not publish the live version hands the republish to one subagent, which does every step itself:
-   the reader must be the publisher. Measured: such a subagent republished a 2490-line page and the main context paid
-   nothing for the page. The steps: run `node S page`, publish with `P1` and `url: URL`, without `icon`, and take the
+   the reader must be the publisher. The text of the page then stays out of the main
+   context. The steps: run `node S page`, publish with `P1` and `url: URL`, without `icon`, and take the
    refusal. It saves the full live source to a file and names it, and puts no page text in the context. If it names no
    saved file, call `action: "read"` once, then read the saved file. Read that file to its last line, merge your change
    onto it so no published content is lost (never rebuild from memory or a truncated copy), then publish again. A second
    publish without that read is refused again. Do not call `action: "read"` first: it returns about 700 lines inline on
    top of the saved file, and a `read` with `path` does not count as viewed. Never pass `force`.
-6. `P1` passes the `capabilities` from `references/data-model.md`. Measured: a republish that omitted them kept the
-   declaration, and the live source differed from the published file only by the platform's wrapper lines.
+6. `P1` passes the `capabilities` from `references/data-model.md`. A republish that omits them keeps the
+   declaration, and the live source differs from the published file only by the platform's wrapper lines.
 
 ## Platform execution notes
 

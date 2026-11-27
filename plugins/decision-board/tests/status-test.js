@@ -197,7 +197,10 @@ ok("wakeNotice: each mode and outcome gives its line, no_capability included; WA
     assert.equal(P.wakeNotice(p, "sent_unsaved"), "Sent, and the agent was woken. The thread was not saved, so the next wake starts a new one.");
     assert.equal(P.wakeNotice(p, "sent_time_unsaved"), "Sent, and the agent was woken. The wake time was not saved.");
     assert.equal(P.wakeNotice(p, "mark_sent"), "Sent, but some answers were not marked sent. The agent was woken.");
-    assert.equal(P.wakeNotice(p, "gesture"), "Sent. Tap Wake the agent to send the comment.");
+    assert.equal(P.wakeNotice(p, "gesture"), "Sent. The wake comment did not go out. Click outside the board, wait a few seconds, then tap Wake the agent.");
+    assert.equal(P.wakeNotice(p, "gesture", true), "The wake comment did not go out. Click outside the board, wait a few seconds, then tap Wake the agent again.");
+    assert.equal(P.wakeNotice(p, "consent_required", true), "Allow comments from this page, then tap Wake the agent.");
+    assert.equal(P.wakeNotice(p, "rate_limited", true), "Too many wakes just now; tap Wake the agent in a minute.");
     assert.equal(P.wakeNotice(p, "consent_required"), "Sent. Allow comments from this page, then tap Wake the agent.");
     assert.equal(P.wakeNotice(p, "rate_limited"), "Sent. Too many wakes just now; tap Wake the agent in a minute.");
   }
@@ -221,20 +224,76 @@ ok("PAGE never writes meta/status", () => {
   assert.ok(!/doc\("meta\/status"\)\.(set|update)/.test(src));
   assert.ok(src.includes('db.doc("meta/status").onSnapshot(applyStatus'));
 });
+ok("wakeOwed: a sent batch not older than the last wake, or any sent batch when no wake is on record", () => {
+  const b = (created, status) => P.coerce("batch", { id: "b" + created, created, status });
+  const d1 = "2026-02-01T10:00:00+00:00", d2 = "2026-02-01T11:00:00+00:00", d3 = "2026-02-01T12:00:00+00:00";
+  assert.equal(P.wakeOwed([], ""), false);
+  assert.equal(P.wakeOwed([b(d1, "sent")], ""), true, "no wake on record");
+  assert.equal(P.wakeOwed([b(d1, "handled")], ""), false);
+  assert.equal(P.wakeOwed([b(d1, "sent"), b(d3, "handled")], d2), false, "the sent batch is older than the wake");
+  assert.equal(P.wakeOwed([b(d1, "handled"), b(d3, "sent")], d2), true);
+  assert.equal(P.wakeOwed([b(d2, "sent")], d2), true, "the same instant: in doubt, the batch waits");
+  assert.equal(P.wakeOwed([b("soon", "sent")], ""), false, "an unreadable time does not count, also with no wake on record");
+  assert.equal(P.wakeOwed([b(d2, "sent")], "2026-02-01T12:30:00+02:00"), true, "instants, not text: the wake was at 10:30 UTC");
+  assert.equal(P.wakeOwed([b("soon", "sent")], d2), false, "an unreadable time is no newer batch");
+  assert.equal(P.wakeOwed([b(d1, "sent")], "never"), true, "an unreadable wake time is no wake");
+});
+ok("wakeOwedText: the one line of the bar names the remedy of the outcome, with the words of wakeNotice", () => {
+  const c = P.wakePlan({ mode: "comment" }), both = P.wakePlan({ mode: "both" }), H = "Saved. The agent does not know yet";
+  const lines = {
+    "": H + ": tap Wake the agent.",
+    gesture: H + ": click outside the board, wait a few seconds, then tap Wake the agent.",
+    consent_required: H + ": allow comments from this page, then tap Wake the agent.",
+    rate_limited: H + ": too many wakes just now. Tap Wake the agent in a minute.",
+    not_ready: H + ". The wake is not ready yet: tap Wake in a moment.",
+    not_ready_sent: H + ". The wake is not ready yet: tap Wake in a moment.",
+    unavailable: H + ". No agent session takes comments here: tell the agent to read the board.",
+    forbidden: H + ". No agent session takes comments here: tell the agent to read the board.",
+    no_session: H + ". No agent session takes comments here: tell the agent to read the board.",
+    writers_only: H + ". No agent session takes comments here: tell the agent to read the board.",
+  };
+  for (const o of Object.keys(lines)) assert.equal(P.wakeOwedText(c, o, 0), lines[o], o);
+  for (const o of ["sent", "sent_unsaved", "sent_time_unsaved", "mark_sent", "none", "no_capability"]) assert.equal(P.wakeOwedText(c, o, 0), lines[""], o + ": no remedy of its own");
+  assert.equal(P.wakeOwedText(both, "no_session", 0), H + ". No agent session takes comments here: the poll every 15 min picks it up.");
+  assert.equal(P.wakeOwedText(both, "gesture", 0), lines.gesture);
+  assert.equal(P.wakeOwedText(c, "gesture", 1), "Not sent yet. " + lines.gesture, "after a refused press");
+  assert.equal(P.wakeOwedText(c, "gesture", 2), "Not sent yet, 2 tries. " + lines.gesture);
+  assert.equal(P.wakeOwedText(c, "rate_limited", 3), "Not sent yet, 3 tries. " + lines.rate_limited);
+  // One source for each remedy phrase: the line under Send holds the same words.
+  const low = (t) => t.toLowerCase();
+  for (const [o, phrase] of [["gesture", "click outside the board, wait a few seconds, then tap Wake the agent"], ["consent_required", "allow comments from this page, then tap Wake the agent"],
+    ["rate_limited", "too many wakes just now"], ["rate_limited", "tap Wake the agent in a minute"], ["not_ready_sent", "The wake is not ready yet: tap Wake in a moment."],
+    ["no_session", "No agent session takes comments here"], ["no_session", "tell the agent to read the board"]]) {
+    assert.ok(low(P.wakeNotice(c, o, false)).includes(low(phrase)) && low(P.wakeOwedText(c, o, 0)).includes(low(phrase)), o + ": " + phrase);
+  }
+  const src = fs.readFileSync(pageFile, "utf8");
+  for (const part of ["outside the board, wait a few seconds", "allow comments from this page", "too many wakes just now", " in a minute", "The wake is not ready yet", "No agent session takes comments here",
+    "tell the agent to read the board", "the poll every ", "Saved. The agent does not know yet"]) assert.equal(src.split(part).length - 1, 1, "written once in the page: " + part);
+});
+// This check reads the source: it proves that no other place in the page calls the wake. render-test.js runs the wired
+// click handlers themselves and counts the comments that go out.
 ok("the page wakes only from a click", () => {
   const src = fs.readFileSync(pageFile, "utf8");
   const fnBody = (head) => { const i = src.indexOf(head); assert.ok(i >= 0, head); return src.slice(i, src.indexOf("\n  }\n", i) + 4); };
-  const wa = fnBody("  function wakeAgent(anchorP) {"), sendFn = fnBody("  function send() {");
-  const click = src.slice(src.indexOf('  $("wake").addEventListener("click", function () {'), src.indexOf("\n", src.indexOf('  $("wake").addEventListener("click"')));
-  assert.ok(click.length > 10, "the #wake click handler");
+  const wp = fnBody("  function wakePost(anchorP) {"), wa = fnBody("  function wakeAgent(anchorP, auto) {"), sendFn = fnBody("  function send() {");
+  const handler = (id) => { const head = '  $("' + id + '").addEventListener("click", function () {', i = src.indexOf(head); assert.ok(i >= 0, "the #" + id + " click handler"); return src.slice(i, src.indexOf("\n", i)); };
+  const click = handler("wake"), top = handler("waketop");
   const count = (t, x) => t.split(x).length - 1;
-  assert.ok(count(wa, "sendToClaude") >= 1);
-  assert.equal(count(src, "sendToClaude"), count(wa, "sendToClaude"), "sendToClaude only inside wakeAgent");
+  assert.ok(count(wp, "sendToClaude(") >= 1);
+  assert.equal(count(src, "sendToClaude("), count(wp, "sendToClaude("), "sendToClaude is called only inside wakePost");
+  assert.deepEqual([count(src, "wakePost(") - 1, count(wa, "wakePost(")], [1, 1], "wakePost is called only from wakeAgent");
   const calls = count(src, "wakeAgent(") - 1;                     // less the definition
-  assert.equal(calls, count(sendFn, "wakeAgent(") + count(click, "wakeAgent("), "wakeAgent is called only from send and the #wake click");
-  assert.ok(count(sendFn, "wakeAgent(") >= 1 && count(click, "wakeAgent(") === 1);
+  const retry = fnBody("  function wakeRetry(e) {");
+  assert.equal(calls, count(sendFn, "wakeAgent(") + count(click, "wakeAgent(") + count(top, "wakeAgent(") + count(retry, "wakeAgent("),
+    "wakeAgent is called only from send, the clicks on #wake and #waketop, and the retry of a click");
+  assert.ok(count(sendFn, "wakeAgent(") >= 1 && count(click, "wakeAgent(") === 1 && count(top, "wakeAgent(") === 1 && count(retry, "wakeAgent(") === 1);
+  assert.ok(retry.indexOf("wakeAnchor()") > 0 && retry.indexOf("wakeAnchor()") < retry.indexOf("wakeAgent(") && !/\.then\(|await /.test(retry.slice(0, retry.indexOf("wakeAnchor()"))),
+    "the retry reads the anchor in the click, before any wait");
+  assert.equal(count(src, "wakeRetry") - 1, 1, "wakeRetry runs only as the click listener");
+  assert.ok(src.includes('document.addEventListener("click", wakeRetry, true);'));
   const firstStmt = (t) => t.slice(t.indexOf("{") + 1).trimStart().split(";")[0];
   assert.ok(firstStmt(sendFn).includes("wakeAnchor()"), firstStmt(sendFn));
   assert.ok(firstStmt(click).includes("wakeAnchor()"), firstStmt(click));
+  assert.ok(firstStmt(top).includes("wakeAnchor()"), firstStmt(top));
   assert.ok(sendFn.includes("if (went) wakeAgent(anchorP).then(sentOutcome)"));
 });

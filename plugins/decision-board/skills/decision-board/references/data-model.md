@@ -105,11 +105,11 @@ replaces that group. The defaults:
 
 | Collection | Doc id | Written by | Content |
 |---|---|---|---|
-| `cards` | `main` (the only document; `SCHEMA.cardsDoc`) | the agent: `sync`, `close`, `ack --close`, `purge`, `adopt` | `{cards: [item], refreshed: stamp or ""}` |
+| `cards` | `main` (the only document; `SCHEMA.cardsDoc`) | the agent: `sync`, `failed`, `close`, `ack --close`, `purge`, `adopt` | `{cards: [item], refreshed: stamp or ""}`, and `failed: [{source, since, reason}]` while a source is marked failed (`references/triage.md`) |
 | `guides` | the guide id (`--id`), any id of `SCHEMA.idRe` | the agent: `guide`; the page sets `status` and `updated` | kind, title, sections, status, linked card id in `item` |
 | `responses` | the card id | the page | the draft answer and the operator's quick controls, with the earlier sent answers in `history` |
-| `notes` | `n<compact stamp>-<4 chars>` | the page | a free note |
+| `notes` | `n<compact stamp>-<4 chars>` | the page | a free note; `kept` is true on a note that the page wrote for "Keep as a note", and a note without the field is a plain note |
 | `batches` | `b<compact stamp>-<4 chars>` | the page creates it with `status: "sent"`; the agent's `ack` sets `status: "handled"` and `handled_at` | a copy of each answer and note, and the controls that changed |
-| `meta` | `config`, `status`, `wake` | the agent: `check`; `status` and `watch` (status); the page (wake) | the merged config of the layers, without script-only keys, with `settings`; `status`: what the agent does now and the window of its last watcher; `wake`: the comment thread that Send writes into, when it was made (`updated`), the wake mode and the time of the last wake sent (`last`); a missed wake shows as a `last` older than the Send. (`meta/board` is still read for the title fallback; nothing writes it.) |
+| `meta` | `config`, `status`, `wake` | the agent: `check`; `status` and `watch` (status); the page (wake) | the merged config of the layers, without script-only keys, with `settings`; `status`: what the agent does now and the window of its last watcher; `wake`: the comment thread that Send writes into, when it was made (`updated`), the wake mode and the time of the last wake sent (`last`); a missed wake shows as a `last` older than the Send, by the clocks of the devices that wrote the two. (`meta/board` is still read for the title fallback; nothing writes it.) |
 
 A batch has `status` "sent" until `ack` sets "handled" and `handled_at`. A card that `ack` closed for `dismiss` or `done` comes back when its content or its `input` changes; one set to Not ours (`assign` `other`) leaves the board and stays closed until the operator assigns it again.

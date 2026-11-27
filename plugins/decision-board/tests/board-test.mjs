@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { run, readDump, COMMANDS, FLAGS, CONFIG_KEYS, SCRIPT_KEYS, mergeLayers, pageDefaults, compileChecks, checkHits, checkFields } from "../skills/decision-board/scripts/board.mjs";
-import { applyBatch, dump, readDb, writesOf } from "./fakedb.mjs";
+import { applyBatch, dump, readDb, writeDb, writesOf } from "./fakedb.mjs";
 import { makeTmp, removeTmp } from "./_tmp.mjs";
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
@@ -34,7 +34,7 @@ function sh(...argv) { const lines = []; const code = run(argv, (l) => lines.pus
 // A command with the state of b.
 // Every write command carries --confirmed here: a test passes its arrays by apply or by hand, and the refusal
 // tests of "unconfirmed" use strict, which does not.
-const CONFIRMS = new Set(["check", "sync", "close", "ack", "status", "watch", "guide", "purge"]);
+const CONFIRMS = new Set(["check", "sync", "close", "ack", "status", "watch", "guide", "purge", "failed"]);
 const strict = (b, ...argv) => sh(...argv, "--state", b.state);
 const cmd = (b, ...argv) => strict(b, ...argv, ...(CONFIRMS.has(argv[0]) ? ["--confirmed"] : []));
 // A dump as an agent makes it: the data-only files; the reply lines of the dump call go to a reply file that the
@@ -132,6 +132,175 @@ ok("sync --source refuses to close more than half of a source's open cards, and 
   assert.equal(cmd(b, "sync", shut, "--source", "mail").code, 1, "a file with only closed cards counts as empty");
   assert.match(cmd(b, "sync", f, "--source", "mail", "--allow-close").lines[0], /2 closed \(a, b\)$/);
   assert.equal(cmd(b, "sync", f).lines[1], "no writes", "without --source an empty file is fine");
+});
+ok("failed: marks a source in cards/main and keeps its cards; a second failure keeps the first time; no argument lists the marks", () => {
+  const b = fresh();
+  apply(b, sync(b, [yn("a"), yn("b")], "--source", "mail"));
+  assert.ok(!("failed" in doc(b, "cards", "main").data), "a board that marks no source has no failed key");
+  assert.deepEqual(cmd(b, "failed").lines, ["failed: no source is marked"]);
+  const r = cmd(b, "failed", " Mail ", "--reason", "HTTP", "503 from the \"mail\" API");
+  assert.equal(r.lines[0], "failed: mail since 2026-02-01T12:00:00+00:00, 2 open cards kept. Leave mail out of sync until its fetch works");
+  const ws = apply(b, r);
+  assert.deepEqual(ws.map((w) => [w.op, w.collection, w.doc_id]), [["set", "cards", "main"]]);
+  const mark = { source: "mail", since: "2026-02-01T12:00:00+00:00", reason: "HTTP 503 from the 'mail' API" };
+  assert.deepEqual(doc(b, "cards", "main").data.failed, [mark]);
+  assert.deepEqual(doc(b, "cards", "main").data.cards.filter((c) => c.source === "mail").map((c) => [c.id, c.status]), [["a", "open"], ["b", "open"]], "the cards of the source stay open");
+  assert.deepEqual(Array.from(P.problems("cards", doc(b, "cards", "main").data)), [], "the page schema takes the document");
+  process.env.BOARD_NOW = "2026-02-01T13:00:00Z";
+  try {
+    assert.deepEqual(cmd(b, "failed", "mail").lines, ["failed: mail since 2026-02-01T12:00:00+00:00 (marked before), 2 open cards kept", "no writes"], "no reason given: the stored one stays");
+    const again = cmd(b, "failed", "mail", "tracker", "--reason", "timeout");
+    assert.deepEqual(again.lines.slice(0, 2), ["failed: mail since 2026-02-01T12:00:00+00:00 (marked before), 2 open cards kept",
+      "failed: tracker since 2026-02-01T13:00:00+00:00, 0 open cards kept. Leave tracker out of sync until its fetch works"]);
+    apply(b, again);
+    assert.deepEqual(doc(b, "cards", "main").data.failed, [Object.assign({}, mark, { reason: "timeout" }), { source: "tracker", since: "2026-02-01T13:00:00+00:00", reason: "timeout" }]);
+    assert.deepEqual(cmd(b, "failed").lines, ['failed: mail since 2026-02-01T12:00:00+00:00  "timeout"  2 open cards kept', 'failed: tracker since 2026-02-01T13:00:00+00:00  "timeout"  0 open cards kept']);
+  } finally { process.env.BOARD_NOW = "2026-02-01T12:00:00Z"; }
+  // Refusals write nothing.
+  const before = fs.readFileSync(b.state, "utf8");
+  assert.deepEqual(cmd(b, "failed", "My Mail").lines, ['failed: "my mail": a source is 1 to 40 of a-z 0-9 _ - . ~ @ +, the word given to sync --source']);
+  assert.deepEqual(cmd(b, "failed", "--reason", "x").lines, ["failed: name the source before --reason"]);
+  assert.deepEqual(cmd(b, "failed", "--clear").lines, ["failed: --clear <source>..."]);
+  assert.deepEqual(cmd(b, "failed", "mail", "--clear", "tracker").lines, ["failed: --clear takes source names only: failed --clear <source>..."]);
+  assert.equal(fs.readFileSync(b.state, "utf8"), before);
+  assert.deepEqual(strict(b, "failed", "--clear", "tracker", "nope", "--confirmed").lines.slice(0, 2), ["failed: tracker cleared", "failed: nope was not marked"]);
+  const long = cmd(b, "failed", "tracker", "--reason", "x".repeat(400));
+  assert.equal(state(b).failed.find((x) => x.source === "tracker").reason.length, 200, "a long reason is cut to the result limit");
+  assert.equal(long.code, 0);
+});
+ok("failed: a sync with that --source clears the mark, also when no card changed; a failed source is never synced as empty", () => {
+  const b = fresh();
+  apply(b, sync(b, [yn("a"), yn("b")], "--source", "mail"));
+  apply(b, sync(b, [yn("g")], "--source", "github"));
+  apply(b, cmd(b, "failed", "mail", "github", "--reason", "timeout"));
+  const empty = file([]);
+  const refusal = `${empty}: no open cards, and the source mail is marked failed since 2026-02-01T12:00:00+00:00. A failed source is never synced as empty. Fetch it again; if it really holds no open item now, run node ${SELF} failed --clear mail --state ${JSON.stringify(b.state)} first, then sync with --allow-close`;
+  assert.deepEqual(cmd(b, "sync", empty, "--source", "mail", "--allow-close").lines, [refusal], "also with --allow-close");
+  assert.deepEqual(state(b).cards.filter((c) => c.source === "mail").map((c) => c.status), ["open", "open"]);
+  // A sync of another source leaves the mark. A sync of the source itself clears it, with no card change.
+  const other = sync(b, [yn("x")], "--source", "tracker");
+  assert.ok(!other.text.includes("failed mark"), other.text);
+  apply(b, other);
+  assert.deepEqual(doc(b, "cards", "main").data.failed.map((x) => x.source), ["mail", "github"]);
+  const back = sync(b, [yn("a"), yn("b")], "--source", "mail");
+  assert.deepEqual(back.lines.slice(0, 2), ["sync: 0 new, 0 changed (rev up), 0 changed (same rev), 2 unchanged, 0 closed", "sync: read again, the failed mark is cleared: mail (0 cards closed)"]);
+  const ws = apply(b, back);
+  assert.equal(ws.length, 1, "the clear is one cards write");
+  assert.deepEqual(doc(b, "cards", "main").data.failed.map((x) => x.source), ["github"]);
+  // The last mark gone: the key leaves the document and the state.
+  apply(b, sync(b, [yn("g"), yn("g2")], "--source", "github"));
+  assert.ok(!("failed" in doc(b, "cards", "main").data) && !("failed" in state(b)));
+  // After --clear, an empty file syncs with --allow-close as before.
+  apply(b, cmd(b, "failed", "mail"));
+  apply(b, cmd(b, "failed", "--clear", "mail"));
+  assert.match(cmd(b, "sync", empty, "--source", "mail", "--allow-close").lines[0], /2 closed \(a, b\)$/);
+});
+ok("failed: a source that is read again and holds no open item: failed --clear, then sync --allow-close closes its cards; the board and the events agree", () => {
+  const b = fresh(), mail = () => state(b).cards.filter((c) => c.source === "mail").map((c) => c.status);
+  apply(b, sync(b, [yn("a"), yn("b")], "--source", "mail"));
+  apply(b, sync(b, [yn("g")], "--source", "github"));
+  apply(b, cmd(b, "failed", "mail", "github", "--reason", "timeout"));
+  // The fetch works again and every item is closed in the source: a file with no row, and one with closed rows only.
+  for (const rows of [[], [yn("a", { status: "closed" }), yn("b", { status: "closed" })]]) {
+    const before = fs.readFileSync(b.state, "utf8"), r = cmd(b, "sync", file(rows), "--source", "mail", "--allow-close");
+    assert.match(r.lines[0], /: no open cards, and the source mail is marked failed since .* failed --clear mail --state ".*" first, then sync with --allow-close$/);
+    assert.deepEqual([r.code, r.lines.length, fs.readFileSync(b.state, "utf8")], [1, 1, before]);
+  }
+  apply(b, cmd(b, "failed", "--clear", "mail"));
+  assert.deepEqual([mail(), state(b).failed.map((x) => x.source)], [["open", "open"], ["github"]], "the clear closes nothing and keeps the other mark");
+  // Without --allow-close the empty file is still refused: the clear removed the mark, not the guard.
+  assert.match(cmd(b, "sync", file([]), "--source", "mail").lines[0], /: no open cards\. With --source mail it would close every card of that source/);
+  const r = cmd(b, "sync", file([]), "--source", "mail", "--allow-close");
+  assert.deepEqual(r.lines.slice(0, 2), ["sync: 0 new, 0 changed (rev up), 0 changed (same rev), 0 unchanged, 2 closed (a, b)", "events: mail resolved 2: a, b"]);
+  apply(b, r);
+  const main = doc(b, "cards", "main").data;
+  assert.deepEqual([mail(), main.cards.filter((c) => c.source === "mail").map((c) => c.status), main.failed.map((x) => x.source)], [["closed", "closed"], ["closed", "closed"], ["github"]]);
+  assert.deepEqual(state(b).events.mail.at(-1), { at: "2026-02-01T12:00:00+00:00", resolved: ["a", "b"] });
+  // The source holds an item again: its card returns, and the other source keeps its mark.
+  assert.equal(sync(b, [yn("a")], "--source", "mail").lines[1], "events: mail returned 1: a");
+});
+ok("failed: a partial file for a marked source closes no card without --allow-close; the cleared line counts the closes", () => {
+  const b = fresh();
+  const all = ["a", "b", "c", "d", "e"].map((id) => yn(id));
+  apply(b, sync(b, all, "--source", "mail"));
+  apply(b, sync(b, [yn("g"), yn("g2")], "--source", "github"));
+  apply(b, cmd(b, "failed", "mail", "github", "--reason", "timeout"));
+  const before = fs.readFileSync(b.state, "utf8");
+  // 4 of 5 rows: under the half limit, and still refused, because the source is marked.
+  const part = sync(b, all.slice(0, 4), "--source", "mail");
+  assert.deepEqual(part.lines, ["sync: --source mail is marked failed since 2026-02-01T12:00:00+00:00, and this file would close 1 of 5 open cards (e). The first read after a failure can be partial. If the fetch held every row, rerun with --allow-close; else fetch again"]);
+  // 1 of 5 rows: one line for the source, not the half limit line as well.
+  const one = sync(b, all.slice(0, 1), "--source", "mail");
+  assert.equal(one.lines.length, 1, one.text);
+  assert.match(one.lines[0], /^sync: --source mail is marked failed since .* would close 4 of 5 open cards \(b, c, d, e\)\./);
+  assert.equal(fs.readFileSync(b.state, "utf8"), before, "a refusal changes nothing");
+  assert.deepEqual(state(b).failed.map((x) => x.source), ["mail", "github"], "the marks stay");
+  // A source that is not marked keeps the half limit only.
+  apply(b, sync(b, [yn("t1"), yn("t2"), yn("t3")], "--source", "tracker"));
+  const tr = sync(b, [yn("t1"), yn("t2")], "--source", "tracker");
+  assert.match(tr.lines[0], /1 closed \(t3\)$/);
+  apply(b, tr);
+  // With --allow-close the closes are real: the cleared line counts them for each source.
+  const f1 = file(all.slice(0, 1)), f2 = file([yn("g"), yn("g2")]);
+  const r = cmd(b, "sync", f1, "--source", "mail", f2, "--source", "github", "--allow-close");
+  assert.match(r.lines[0], /4 closed \(b, c, d, e\)$/);
+  assert.equal(r.lines[1], "sync: read again, the failed mark is cleared: mail (4 cards closed), github (0 cards closed)");
+  apply(b, r);
+  assert.ok(!("failed" in doc(b, "cards", "main").data));
+});
+ok("failed: check names every mark, read counts them in one line, and neither prints a line when no source is marked", () => {
+  const b = fresh();
+  apply(b, sync(b, [yn("a"), yn("b")], "--source", "mail"));
+  const none = cmd(b, "check"), noneRead = ok2(b, "read");
+  assert.ok(!none.text.includes("failed") && !noneRead.text.includes("failed"), none.text + noneRead.text);
+  apply(b, cmd(b, "failed", "mail", "--reason", "timeout"));
+  process.env.BOARD_NOW = "2026-02-01T13:00:00Z";
+  try { apply(b, cmd(b, "failed", "tracker")); } finally { process.env.BOARD_NOW = "2026-02-01T12:00:00Z"; }
+  const marks = ['failed: mail since 2026-02-01T12:00:00+00:00  "timeout"  2 open cards kept', "failed: tracker since 2026-02-01T13:00:00+00:00  0 open cards kept"];
+  const ch = cmd(b, "check");
+  assert.equal(ch.code, 0, ch.text);
+  assert.deepEqual(ch.lines.filter((l) => l.startsWith("failed")), marks);
+  assert.deepEqual(cmd(b, "failed").lines, marks, "the lines of failed with no argument");
+  const rd = ok2(b, "read");
+  assert.deepEqual(rd.lines.filter((l) => l.includes("failed")), ["failed sources: 2 (see check)"]);
+  apply(b, cmd(b, "failed", "--clear", "mail", "tracker"));
+  assert.ok(!cmd(b, "check").text.includes("failed") && !ok2(b, "read").text.includes("failed"));
+});
+ok("sync --source takes the names that failed takes, and refuses every other name", () => {
+  const b = fresh(), f = file([yn("a")]), before = fs.readFileSync(b.state, "utf8");
+  for (const bad of ["My Mail", "a/b", "x".repeat(41), ""]) {
+    assert.deepEqual(cmd(b, "sync", f, "--source", bad).lines, [`sync: --source ${JSON.stringify(bad.toLowerCase())}: a source is 1 to 40 of a-z 0-9 _ - . ~ @ +`], bad);
+  }
+  assert.equal(fs.readFileSync(b.state, "utf8"), before);
+  const name = "Mail_1-a.b~c@d+e";
+  apply(b, cmd(b, "sync", f, "--source", name));
+  assert.equal(card(b, "a").source, name.toLowerCase());
+  assert.equal(cmd(b, "failed", name).code, 0, "the same name can be marked");
+});
+ok("sync --source and failed refuse the reserved names __proto__, constructor and prototype; a stored mark of one is not read", () => {
+  const b = fresh(), f = file([yn("a")]), before = fs.readFileSync(b.state, "utf8");
+  for (const bad of ["__proto__", "constructor", "prototype", "Constructor"]) {
+    const s = JSON.stringify(bad.toLowerCase());
+    assert.deepEqual(cmd(b, "sync", f, "--source", bad).lines, [`sync: --source ${s}: a source is not __proto__, constructor or prototype`], bad);
+    assert.deepEqual(cmd(b, "failed", bad).lines, [`failed: ${s}: a source is not __proto__, constructor or prototype`], bad);
+    assert.deepEqual(cmd(b, "failed", "--clear", bad).lines, [`failed: ${s}: a source is not __proto__, constructor or prototype`], bad);
+  }
+  // A name outside the character rule is reported first, alone.
+  assert.deepEqual(cmd(b, "failed", "My Mail", "prototype").lines, ['failed: "my mail": a source is 1 to 40 of a-z 0-9 _ - . ~ @ +, the word given to sync --source']);
+  assert.equal(fs.readFileSync(b.state, "utf8"), before);
+  setState(b, (st) => { st.failed = [{ source: "constructor", since: "2026-02-01T12:00:00+00:00", reason: "" }]; });
+  assert.deepEqual(cmd(b, "failed").lines, ["failed: no source is marked"]);
+});
+ok("failed: adopt cards writes the mark again when the board lacks it", () => {
+  const b = fresh();
+  apply(b, sync(b, [yn("a")], "--source", "mail"));
+  const r = cmd(b, "failed", "mail");                      // printed, never passed
+  assert.equal(writesOf(r.lines).length, 1);
+  const ad = ok2(b, "adopt", "cards");
+  assert.ok(!ad.text.includes("the board holds this state's cards"), ad.text);
+  apply(b, ad);
+  assert.deepEqual(doc(b, "cards", "main").data.failed.map((x) => x.source), ["mail"]);
+  assert.ok(ok2(b, "adopt", "cards").text.includes("the board holds this state's cards"));
 });
 ok("sync: several files with their sources in one run print one write", () => {
   const b = fresh();
@@ -1114,6 +1283,30 @@ ok("sync: links are optional; one note line counts the open cards without a link
   assert.equal(r5.code, 0, r5.text);
   assert.ok(r5.lines.includes("note: config link_hosts: none, so sync refuses every card link. A card needs no link"), r5.text);
 });
+ok("sync: a launch key holds an action of the list and a plain name, never a URL; a change of launch raises rev", () => {
+  const b = fresh();
+  const bad = [{ action: "run", name: "demo" }, { action: "tmux", name: "Demo" }, { action: "tmux", name: "a/b" }, { action: "tmux" },
+    { action: "tmux", name: "demo", url: "vscode://file/x" }, { action: "tmux", name: "demo", label: 5 }];
+  assert.deepEqual(sync(b, [mk({ id: "bad-launch", title: "T", launch: bad })]).lines, ["bad-launch: launch[4].url: unknown field", "bad-launch: launch[5].label: not text",
+    "bad-launch: launch[0].action: not one of term, tmux, ssh, claude, ide", "bad-launch: launch[1].name: use 1 to 64 of a-z 0-9 -", "bad-launch: launch[2].name: use 1 to 64 of a-z 0-9 -",
+    "bad-launch: launch[3].name: use 1 to 64 of a-z 0-9 -"]);
+  assert.deepEqual(sync(b, [mk({ id: "bad-launch", title: "T", launch: "board-launcher://tmux/demo" })]).lines, ["bad-launch: launch: not a list"]);
+  assert.deepEqual(sync(b, [mk({ id: "bad-launch", title: "T", launch: { action: "tmux", name: "demo" } })]).lines, ["bad-launch: launch: not a list"]);
+  assert.deepEqual(sync(b, [mk({ id: "bad-launch", title: "T", launch: ["tmux/demo", 5, null, { action: "tmux", name: "demo" }] })]).lines,
+    ["bad-launch: launch[0].not an object", "bad-launch: launch[1].not an object", "bad-launch: launch[2].not an object"]);
+  const lab = "label: at most 60 characters on one line, no space at an end, no hidden or direction character";
+  assert.deepEqual(sync(b, [mk({ id: "bad-launch", title: "T", launch: ["x".repeat(61), "term/home\u202Eemoh", "a\u200Bb", "two\nlines", " pad", "ok label"].map((label) => ({ action: "tmux", name: "demo", label })) })]).lines,
+    [0, 1, 2, 3, 4].map((i) => `bad-launch: launch[${i}].${lab}`));
+  assert.deepEqual(sync(b, [mk({ id: "bad-launch", title: "T", launch: Array.from({ length: 7 }, () => ({ action: "term", name: "x" })) })]).lines, ["bad-launch: launch: more than 6"]);
+  assert.deepEqual(sync(b, [mk({ id: "bad-launch", title: "T", links: [{ label: "x", url: "board-launcher://tmux/demo" }] })]).lines, ["bad-launch: links[0]: not an https: URL"]);
+  const g = (launch) => { const r = sync(b, [mk(Object.assign({ id: "good-launch", title: "T" }, launch ? { launch } : {}))]); assert.equal(r.code, 0, r.text); apply(b, r); return card(b, "good-launch"); };
+  assert.equal(g().launch, undefined, "a card without launch keys stores no launch field");
+  const c1 = g([{ action: "tmux", name: "demo", label: "Open the session" }, { action: "term", name: "sample-project" }]);
+  assert.deepEqual([c1.launch, c1.rev], [[{ action: "tmux", name: "demo", label: "Open the session" }, { action: "term", name: "sample-project" }], 2], "keys added: a new question");
+  assert.equal(g([{ action: "tmux", name: "demo", label: "Open the session" }, { action: "term", name: "sample-project" }]).rev, 2, "the same keys again: the same question");
+  assert.equal(g([{ action: "claude", name: "demo", label: "Open the session" }, { action: "term", name: "sample-project" }]).rev, 3, "another target under the same label is a new question");
+  assert.equal(g().rev, 4, "keys taken away: a new question");
+});
 ok("sync: a link is https:, without a user name or password, on link_hosts or a subdomain; the stored url is normalised", () => {
   const b = fresh();
   const bad = ["http://wiki.example.com/a", "https://user:pw@wiki.example.com/", "https://other.invalid/", "https://example.com.other.invalid/", "not a url", "javascript:alert(1)"].map((url) => ({ label: "x", url }));
@@ -1827,6 +2020,43 @@ ok("ack: undoing a control on a card its source closed leaves it closed; once th
   ackCtl(c, { "tracker-7": { rev: card(c, "tracker-7").rev, dismiss: "on", keep: KEEP0 } });
   const y = ackCtl(c, { "tracker-7": { rev: card(c, "tracker-7").rev, dismiss: "off", keep: KEEP0 } });
   assert.match(y.line, /, 1 reopened\. /, "the normal rules apply");
+});
+ok("sync refuses the card ids __proto__, constructor and prototype; close refuses them; adopt cards skips such a card of the board", () => {
+  const b = fresh(), before = fs.readFileSync(b.state, "utf8");
+  const r = sync(b, [yn("__proto__"), yn("constructor"), yn("prototype"), yn("Constructor"), yn("fine")]);
+  assert.deepEqual([r.code, r.lines], [1, ["__proto__", "constructor", "prototype"].map((id) => `${id}: id: not __proto__, constructor or prototype`)]);
+  assert.equal(fs.readFileSync(b.state, "utf8"), before);
+  assert.deepEqual(sync(b, [yn("constructor")], "--source", "tracker").lines, ["constructor: id: not __proto__, constructor or prototype"]);
+  assert.deepEqual(cmd(b, "close", "constructor").lines, ['close: "constructor" is not a card id']);
+  // A board document that another tool wrote: adopt takes the plain card and leaves the reserved ids out.
+  apply(b, sync(b, [yn("fine")]));
+  const db = readDb(b.db), main = db.get("cards").get("main"), one = main.data.cards.find((c) => c.id === "fine");
+  for (const id of ["constructor", "prototype", "other"]) main.data.cards.push(Object.assign({}, one, { id }));
+  writeDb(b.db, db);
+  const ad = ok2(b, "adopt", "cards");
+  assert.equal(ad.code, 0, ad.text);
+  assert.deepEqual(["constructor", "prototype", "other"].map((id) => !!card(b, id)), [false, false, true]);
+});
+ok("a card with the id toString, a name that every plain object has, behaves as any other card: its source closes it, and an undo of no control leaves it closed", () => {
+  const b = ctlBoard();
+  const odd = ["toString", "plain"].map((id) => mk({ id, title: id, source: "tracker", source_key: id }));
+  syncT7(b, {}, ...odd);
+  const gone = sync(b, [T7], "--source", "tracker", "--allow-close");
+  assert.ok(gone.lines[0].includes(", 2 closed"), gone.lines[0]);
+  apply(b, gone);
+  assert.ok(!("src_closed" in state(b)) && !("ctl_closed" in state(b)));
+  const x = ackCtl(b, { toString: { rev: 1, dismiss: "off", keep: KEEP0 }, plain: { rev: 1, dismiss: "off", keep: KEEP0 } });
+  assert.match(x.line, /: handled, 0 cards closed\. /);
+  assert.ok(!x.line.includes("reopened"), x.line);
+  assert.deepEqual(odd.map((c) => card(b, c.id).status), ["closed", "closed"]);
+  // A dismiss and its undo, on a card that is open again.
+  syncT7(b, {}, ...odd);
+  for (const id of ["toString", "plain"]) {
+    ackCtl(b, { [id]: { rev: card(b, id).rev, dismiss: "on", keep: KEEP0 } });
+    assert.deepEqual([card(b, id).status, state(b).ctl_closed[id]], ["closed", "dismiss"], id);
+    assert.match(ackCtl(b, { [id]: { rev: card(b, id).rev, dismiss: "off", keep: KEEP0 } }).line, /, 1 reopened\. /, id);
+    assert.equal(card(b, id).status, "open", id);
+  }
 });
 ok("sync --source marks a control-closed card whose row is gone, in either order; an undo then leaves it closed, also after the agent's own close", () => {
   const T9 = mk({ id: "tracker-9", title: "T9", source: "tracker", source_key: "9" });
@@ -3371,5 +3601,393 @@ ok("seed: a stray file or an unreadable folder in purged/ does not kill the boar
   setState(b, (st) => { delete st.seeded; });
   cmd(b, "check");
   assert.deepEqual(state(b).retired.sort(), ["gone-1", "gone-2"], "an older state without the stamps reads all again");
+});
+// ---- source events: after the summary line, sync names the new, changed, resolved and returned items of each --source.
+// The events lines of a sync, without the line that says how many earlier syncs wait (waits).
+const WAIT_RE = /^events: \d+ earlier syncs? of \S+ waits?, see sync --events$/;
+const ev = (r) => r.lines.filter((l) => l.startsWith("events: ") && !WAIT_RE.test(l)), waits = (r) => r.lines.filter((l) => WAIT_RE.test(l));
+const src = (b, list, s, ...more) => sync(b, list, "--source", s, ...more);
+// The stored events: one entry for each sync that had events. sync --events prints a line with the time before each.
+const AT = "2026-02-01T12:00:00+00:00", at = (x) => Object.assign({ at: AT }, x), head = (s, more = "") => `events: ${s} sync of ${AT}${more}`;
+const base = (s, k) => [head(s), `events: ${s} baseline, ${k} item${k === 1 ? "" : "s"} recorded, none reported as new`];
+// stored: those lines without the last one, which carries the stamp. stampOf: the stamp, or "" when no event waits.
+const STAMP_RE = /^events: stamp ([0-9a-f]{12}) covers every line above\. After you handled them: node .* sync --events --ack \1 --state ".*"$/;
+const printed = (b) => strict(b, "sync", "--events").lines;
+const stored = (b) => printed(b).filter((l) => !STAMP_RE.test(l));
+const stampOf = (b) => { const m = STAMP_RE.exec(printed(b).at(-1)); return m ? m[1] : ""; };
+// The agent read the printing and acknowledges it. With no event stored, any stamp has nothing to acknowledge.
+const NO_STAMP = "0".repeat(12), ackAll = (b) => strict(b, "sync", "--events", "--ack", stampOf(b) || NO_STAMP);
+const EMPTY = "The list is empty now";
+ok("events: the first sync of a source is a baseline and names no item as new; a sync with no change prints no event line", () => {
+  const b = fresh(), first = src(b, [yn("t1"), yn("t2"), yn("t3")], "tracker");
+  assert.deepEqual(first.lines.slice(0, 2), ["sync: 3 new, 0 changed (rev up), 0 changed (same rev), 0 unchanged, 0 closed", "events: tracker baseline, 3 items recorded, none reported as new"]);
+  assert.deepEqual(ev(first).length, 1);
+  apply(b, first);
+  assert.deepEqual(state(b).events, { tracker: [at({ baseline: 3 })] });
+  const before = fs.readFileSync(b.state, "utf8");
+  assert.deepEqual(stored(b), base("tracker", 3));
+  assert.equal(fs.readFileSync(b.state, "utf8"), before, "the reprint changes nothing");
+  const same = src(b, [yn("t1"), yn("t2"), yn("t3")], "tracker");
+  assert.deepEqual(same.lines, ["sync: 0 new, 0 changed (rev up), 0 changed (same rev), 3 unchanged, 0 closed", "no writes"]);
+  assert.equal(fs.readFileSync(b.state, "utf8"), before, "a sync with no event adds no entry and keeps the stored ones");
+  // A second source has its own baseline. A first sync of no row at all records a baseline of 0.
+  assert.deepEqual(ev(src(b, [yn("m1")], "mail")), ["events: mail baseline, 1 item recorded, none reported as new"]);
+  assert.deepEqual(ev(cmd(b, "sync", file([]), "--source", "chat", "--allow-close")), ["events: chat baseline, 0 items recorded, none reported as new"]);
+  assert.deepEqual(ev(src(b, [yn("c1")], "chat")), ["events: chat new 1: c1"]);
+});
+ok("events: a later sync names new, changed and resolved ids; changed is a new input marker, or a rev rise for a card without one", () => {
+  const b = fresh();
+  const rows = (x) => [yn("t1", Object.assign({ input: "i1" }, x.t1)), yn("t2", x.t2), yn("t3", Object.assign({ input: "i3" }, x.t3)), yn("t4", x.t4), yn("t5"), yn("t7", Object.assign({ input: "i7" }, x.t7))];
+  apply(b, src(b, rows({}), "tracker"));
+  // t1: a new input. t2: no input, the title changed (rev up). t3: the same input, so a new title is no source event.
+  // t4: no input, only the priority changed (same rev). t5: gone. t6: new. t7: a new input and nothing else.
+  const list = rows({ t1: { input: "i2", summary: "more" }, t2: { title: "t2 again?" }, t3: { title: "t3 again?" }, t4: { priority: "now" }, t7: { input: "i8" } }).filter((c) => c.id !== "t5").concat(yn("t6"));
+  const r = src(b, list, "tracker");
+  assert.deepEqual(r.lines.slice(0, 4), ["sync: 1 new, 3 changed (rev up), 2 changed (same rev), 0 unchanged, 1 closed (t5)",
+    "events: tracker new 1: t6", "events: tracker changed 3: t1, t2, t7", "events: tracker resolved 1: t5"]);
+  apply(b, r);
+  assert.deepEqual(state(b).events, { tracker: [at({ baseline: 6 }), at({ new: ["t6"], changed: ["t1", "t2", "t7"], resolved: ["t5"] })] });
+  assert.deepEqual(stored(b), [...base("tracker", 6), head("tracker"), ...ev(r)]);
+  // A resolved item is named once: its card is closed already at the next sync.
+  assert.deepEqual(ev(src(b, list, "tracker")), []);
+});
+ok("events: only a card that is open after the sync is new or changed; a card the agent closed stays silent", () => {
+  const b = fresh();
+  apply(b, src(b, [yn("t1", { input: "i1" }), yn("t2"), yn("t3")], "tracker"));
+  apply(b, cmd(b, "close", "t1"));
+  const r = src(b, [yn("t1", { input: "i2" }), yn("t2"), yn("t3"), yn("t4", { status: "closed" })], "tracker");
+  assert.equal(card(b, "t1").status, "closed");
+  assert.deepEqual(ev(r), []);
+});
+ok("events: an item that returns after it was resolved is returned, once; a card that a content change reopens is returned, not changed", () => {
+  const b = fresh(), rows = [yn("t1"), yn("t2"), yn("t3")];
+  apply(b, src(b, rows, "tracker"));
+  const gone = src(b, rows.slice(0, 2), "tracker");
+  assert.deepEqual(ev(gone), ["events: tracker resolved 1: t3"]);
+  apply(b, gone);
+  const back = src(b, rows, "tracker");
+  assert.deepEqual(back.lines.slice(0, 2), ["sync: 0 new, 0 changed (rev up), 1 changed (same rev), 2 unchanged, 0 closed, 1 reopened (t3)", "events: tracker returned 1: t3"]);
+  apply(b, back);
+  assert.deepEqual(stored(b).slice(-2), [head("tracker"), "events: tracker returned 1: t3"]);
+  assert.deepEqual(ev(src(b, rows, "tracker")), [], "named once");
+  // The agent closed t1. A new title opens the card again: one event, returned.
+  apply(b, cmd(b, "close", "t1"));
+  const r = src(b, [yn("t1", { title: "t1 again?" }), yn("t2"), yn("t3"), yn("t4")], "tracker");
+  assert.deepEqual(ev(r), ["events: tracker new 1: t4", "events: tracker returned 1: t1"]);
+  // A purged id that its source holds again: the note stands beside the events lines, and no event names the id.
+  setState(b, (st) => { st.retired = ["t9"]; });
+  const old = src(b, [yn("t1", { title: "t1 again?" }), yn("t2"), yn("t3"), yn("t4"), yn("t9"), yn("t5")], "tracker");
+  assert.deepEqual([old.lines[0].startsWith("note: skipped t9: this id was purged and is retired."), ev(old)], [true, ["events: tracker new 1: t5"]]);
+});
+ok("events: a long list shows 20 ids and the count of the rest; sync --events prints every id again", () => {
+  const b = fresh(), ids = Array.from({ length: 25 }, (_, i) => "n" + (i + 1));
+  apply(b, src(b, [yn("t1")], "tracker"));
+  const r = src(b, [yn("t1")].concat(ids.map((id) => yn(id))), "tracker");
+  assert.deepEqual(ev(r), [`events: tracker new 25: ${ids.slice(0, 20).join(", ")}, +5 more`, `events: every id: node ${SELF} sync --events --state ${JSON.stringify(b.state)}`]);
+  apply(b, r);
+  assert.deepEqual(stored(b), [...base("tracker", 1), head("tracker"), `events: tracker new 25: ${ids.join(", ")}`]);
+  const refusal = ["sync: --events takes no file, and no other flag than --ack. It prints the events that are not acknowledged"];
+  assert.deepEqual(strict(b, "sync", "--events", "x.json").lines, refusal);
+  assert.deepEqual(strict(b, "sync", "--events", "--allow-close").lines, refusal);
+  assert.deepEqual(strict(b, "sync", file([yn("t1")]), "--source", "tracker", "--ack").lines, ["sync: --ack goes with --events: sync --events --ack <stamp>"]);
+  assert.deepEqual(strict(fresh(), "sync", "--events").lines, ["events: no source has a baseline"]);
+});
+ok("events: a failed source that is left out has no event and keeps its baseline; a refused file reports nothing; real closes are resolved", () => {
+  const b = fresh(), mail = ["a", "b", "c", "d", "e"].map((id) => yn(id));
+  apply(b, src(b, mail, "mail"));
+  apply(b, src(b, [yn("t1")], "tracker"));
+  apply(b, src(b, mail.concat(yn("f")), "mail"));
+  apply(b, cmd(b, "failed", "mail", "--reason", "timeout"));
+  // The outage: only the tracker syncs. No line names mail, and the events of mail stay as its last sync left them.
+  const other = src(b, [yn("t1"), yn("t2")], "tracker");
+  assert.deepEqual(ev(other), ["events: tracker new 1: t2"]);
+  apply(b, other);
+  assert.deepEqual(state(b).events.mail, [at({ baseline: 5 }), at({ new: ["f"] })]);
+  assert.deepEqual(state(b).cards.filter((c) => c.source === "mail").map((c) => c.status), Array(6).fill("open"));
+  // A partial file after the failure: refused, no event line, the state as it was.
+  const before = fs.readFileSync(b.state, "utf8"), part = src(b, mail.slice(0, 5).concat(yn("g")), "mail");
+  assert.match(part.lines[0], /^sync: --source mail is marked failed since .* would close 1 of 6 open cards \(f\)\./);
+  assert.deepEqual([part.lines.length, ev(part)], [1, []]);
+  assert.equal(fs.readFileSync(b.state, "utf8"), before, "a refusal moves no baseline and stores no event");
+  // The fetch held every row: the closes are real, and so is the resolved line.
+  const r = src(b, mail.slice(0, 5).concat(yn("g")), "mail", "--allow-close");
+  assert.deepEqual(r.lines.slice(0, 4), ["sync: 1 new, 0 changed (rev up), 0 changed (same rev), 5 unchanged, 1 closed (f)",
+    "sync: read again, the failed mark is cleared: mail (1 cards closed)", "events: mail new 1: g", "events: mail resolved 1: f"]);
+});
+ok("events: a sync that the half limit or the empty file guard refuses reports no event and keeps the stored ones", () => {
+  const b = fresh();
+  apply(b, src(b, [yn("t1"), yn("t2"), yn("t3")], "tracker"));
+  apply(b, src(b, [yn("t1"), yn("t2"), yn("t3"), yn("t4")], "tracker"));
+  const before = fs.readFileSync(b.state, "utf8");
+  const half = src(b, [yn("t1"), yn("t9")], "tracker");
+  assert.match(half.lines[0], /^sync: --source tracker would close 3 of 4 open cards/);
+  assert.deepEqual([half.lines.length, ev(half)], [1, []]);
+  const empty = src(b, [], "tracker");
+  assert.match(empty.lines[0], /: no open cards\. With --source tracker it would close every card of that source/);
+  assert.deepEqual([empty.lines.length, ev(empty)], [1, []]);
+  assert.equal(fs.readFileSync(b.state, "utf8"), before);
+  assert.deepEqual(stored(b), [...base("tracker", 3), head("tracker"), "events: tracker new 1: t4"]);
+});
+ok("events: a source whose cards the state holds has a baseline, also with no events key: an older state reports the new item only", () => {
+  const b = fresh();
+  apply(b, src(b, [yn("t1"), yn("t2"), yn("t3")], "tracker"));
+  setState(b, (st) => { delete st.events; });
+  const r = src(b, [yn("t1"), yn("t2"), yn("t4")], "tracker");
+  assert.deepEqual(ev(r), ["events: tracker new 1: t4", "events: tracker resolved 1: t3"]);
+  // The fixture state is such a state: it holds a card of the source router and no events key.
+  const c = fresh(), old = state(c).cards.filter((x) => x.source === "router");
+  assert.ok(old.length === 1 && !("events" in state(c)));
+  assert.deepEqual(ev(src(c, [Object.assign({}, old[0]), yn("r2")], "router")), ["events: router new 1: r2"]);
+});
+ok("events: a lost state is a baseline again, never a flood and never a resolved item; after adopt cards the board's cards are the baseline", () => {
+  const b = fresh(), rows = [yn("t1"), yn("t2"), yn("t3")];
+  apply(b, src(b, rows, "tracker"));
+  const lose = () => fs.writeFileSync(b.state, JSON.stringify({ cards: [], next: {} }));
+  lose();
+  // The source dropped t3 meanwhile and holds t4 now. Without the state the script cannot know: one baseline line.
+  assert.deepEqual(ev(src(b, [yn("t1"), yn("t2"), yn("t4")], "tracker")), ["events: tracker baseline, 3 items recorded, none reported as new"]);
+  lose();
+  assert.equal(ok2(b, "adopt", "cards").code, 0);
+  const r = src(b, [yn("t1"), yn("t2"), yn("t4")], "tracker");
+  assert.deepEqual(ev(r), ["events: tracker new 1: t4", "events: tracker resolved 1: t3"]);
+  assert.match(r.lines[0], /1 closed \(t3\)$/, "resolved is a card that this sync closed");
+  // A broken events key is no baseline by itself and never reaches a printed line.
+  setState(b, (st) => { st.events = { tracker: { new: ["ok-1", "bad id", 7] }, "Bad Source": { new: ["x"] }, mail: "x" }; });
+  assert.deepEqual(stored(b), ["events: tracker sync at a time that is not recorded", "events: tracker new 1: ok-1"]);
+});
+ok("sync: a change of white space at a line end or a field end keeps rev, the stored result and a closed card; the stored text is the posted text; it is no changed item", () => {
+  const b = fresh(), trk = () => state(b).cards.filter((c) => c.source === "tracker");
+  const rows = (x) => [yn("t1", { summary: "one  line" }), yn("t2", { summary: "two" }), yn("t3", { summary: "three" }), yn("t4", { summary: "four", input: "i4" }), yn("t5", { summary: "five", input: "i5" })].map((c) => Object.assign(c, x[c.id]));
+  apply(b, src(b, rows({}), "tracker"));
+  ackAll(b);
+  setState(b, (st) => { const c = st.cards.find((x) => x.id === "t1"); c.result = "done it"; c.result_at = AT; });
+  apply(b, cmd(b, "close", "t2"));
+  // t1, t2: white space at an end only. t3: that and a new word. t4: a trailing newline, the same input. t5: a trailing newline, a new input.
+  const next = { t1: { summary: "one  line \n" }, t2: { summary: " two" }, t3: { summary: "three more\n" }, t4: { summary: "four\n" }, t5: { summary: "five\n", input: "i6" } };
+  const r = src(b, rows(next), "tracker");
+  assert.deepEqual(r.lines.slice(0, 2), ["sync: 0 new, 1 changed (rev up), 4 changed (same rev), 0 unchanged, 0 closed", "events: tracker changed 2: t3, t5"]);
+  apply(b, r);
+  assert.deepEqual(trk().map((c) => [c.rev, c.status, c.summary]), [[1, "open", "one  line \n"], [1, "closed", " two"], [2, "open", "three more\n"], [1, "open", "four\n"], [1, "open", "five\n"]]);
+  assert.deepEqual([card(b, "t1").result, card(b, "t1").result_at], ["done it", AT], "the result stays");
+  assert.deepEqual(state(b).events.tracker, [at({ changed: ["t3", "t5"] })]);
+  // The posted text is stored, so the same file is unchanged now.
+  const again = src(b, rows(next), "tracker");
+  assert.deepEqual(again.lines, ["sync: 0 new, 0 changed (rev up), 0 changed (same rev), 5 unchanged, 0 closed", "no writes"]);
+  // A real change opens the closed card again and drops the result, as before.
+  const real = src(b, rows(Object.assign({}, next, { t1: { summary: "one line, and more" }, t2: { summary: "two, and more" } })), "tracker");
+  assert.deepEqual(real.lines.slice(0, 3), ["sync: 0 new, 2 changed (rev up), 0 changed (same rev), 3 unchanged, 0 closed, 1 reopened (t2), 1 results dropped (rev up: t1)",
+    "events: tracker changed 1: t1", "events: tracker returned 1: t2"]);
+});
+ok("sync: CRLF, spaces at a line end and a newline at the end keep rev in title, summary and evidence; white space inside a line or at a line start raises it", () => {
+  const b = fresh(), ids = ["k1", "k2", "k3", "k4", "c1", "c2", "c3", "c4"];
+  const FENCE = "```\na:\n  b: 1\n```";
+  const rows = (x) => [yn("k1", { evidence: FENCE }), yn("k2", { summary: "one\ntwo" }), yn("k3", { summary: "one\n\ntwo" }), yn("k4"),
+    yn("c1", { evidence: FENCE }), yn("c2", { summary: "Keep  7 days" }), yn("c3", { summary: "one\ntwo" }), yn("c4", { title: "Keep  it?" })].map((c) => Object.assign(c, x[c.id]));
+  apply(b, src(b, rows({}), "tracker"));
+  // k1 to k4 keep rev: CRLF, spaces and a tab at line ends, a newline at the end, a title with a space at its end.
+  // c1 to c4 raise it: the indent inside a code fence, a run of spaces inside a line, an indent of a line, a space inside a title.
+  const next = { k1: { evidence: "```\r\na:\r\n  b: 1\r\n```\r\n" }, k2: { summary: "one  \ntwo\t\n" }, k3: { summary: "\none \n\ntwo\n\n" }, k4: { title: "k4? " },
+    c1: { evidence: "```\na:\nb: 1\n```" }, c2: { summary: "Keep 7 days" }, c3: { summary: "one\n two" }, c4: { title: "Keep it?" } };
+  const r = src(b, rows(next), "tracker");
+  assert.deepEqual(r.lines.slice(0, 2), ["sync: 0 new, 4 changed (rev up), 4 changed (same rev), 0 unchanged, 0 closed", "events: tracker changed 4: c1, c2, c3, c4"]);
+  apply(b, r);
+  assert.deepEqual(ids.map((id) => card(b, id).rev), [1, 1, 1, 1, 2, 2, 2, 2]);
+  assert.equal(card(b, "c1").evidence, "```\na:\nb: 1\n```");
+  // A blank line more or less between two lines is a change too.
+  assert.match(src(b, rows(Object.assign({}, next, { k3: { summary: "one\ntwo" } })), "tracker").lines[0], /^sync: 0 new, 1 changed \(rev up\)/);
+});
+ok("sync: options, recommendation and the other short fields compare exactly: a change of white space raises rev, drops the result, opens a closed card and is a changed item", () => {
+  const b = fresh(), ids = ["o1", "o2", "o3", "o4", "o5", "o6"], opts = (...o) => ({ options: o });
+  const rows = (x) => [yn("o1", opts("Keep  7 days", "Keep 30 days")), yn("o2", Object.assign(opts("Yes", "No"), { recommendation: "Yes" })), yn("o3", opts("Yes", "No")),
+    yn("o4", { draft: "d", draft_label: "Reply" }), yn("o5", { links: [{ label: "Notes", url: "https://wiki.example.com/notes" }] }), yn("o6", opts("Yes", "No"))].map((c) => Object.assign(c, x[c.id]));
+  apply(b, src(b, rows({}), "tracker"));
+  setState(b, (st) => { const c = st.cards.find((x) => x.id === "o1"); c.result = "done it"; c.result_at = AT; });
+  apply(b, cmd(b, "close", "o3"));
+  // o1: a run of spaces inside an option. o2: the recommendation and its option gain a space at the end. o3: an
+  // option of a closed card gains a newline at the end. o4: the draft label. o5: a link label. o6: the same file.
+  const next = { o1: opts("Keep 7 days", "Keep 30 days"), o2: Object.assign(opts("Yes ", "No"), { recommendation: "Yes " }), o3: opts("Yes\n", "No"),
+    o4: { draft_label: "Reply " }, o5: { links: [{ label: "Notes ", url: "https://wiki.example.com/notes" }] } };
+  const r = src(b, rows(next), "tracker");
+  assert.deepEqual(r.lines.slice(0, 3), ["sync: 0 new, 5 changed (rev up), 0 changed (same rev), 1 unchanged, 0 closed, 1 reopened (o3), 1 results dropped (rev up: o1)",
+    "events: tracker changed 4: o1, o2, o4, o5", "events: tracker returned 1: o3"]);
+  apply(b, r);
+  assert.deepEqual(ids.map((id) => [card(b, id).rev, card(b, id).status]), [[2, "open"], [2, "open"], [2, "open"], [2, "open"], [2, "open"], [1, "open"]]);
+  assert.deepEqual([card(b, "o1").options[0], card(b, "o1").result, card(b, "o2").recommendation], ["Keep 7 days", undefined, "Yes "]);
+  // The recommendation alone: the same options, another recommended one.
+  const rec = src(b, rows(Object.assign({}, next, { o6: Object.assign(opts("Yes", "No"), { recommendation: "No" }) })), "tracker");
+  assert.deepEqual(rec.lines.slice(0, 2), ["sync: 0 new, 1 changed (rev up), 0 changed (same rev), 5 unchanged, 0 closed", "events: tracker changed 1: o6"]);
+});
+ok("sync: white space in a draft is content: a change of it raises rev, is stored byte for byte and is a changed item", () => {
+  const b = fresh(), rows = (d1, d2) => [yn("d1", { draft: d1 }), yn("d2", { draft: d2, summary: "s" })];
+  apply(b, src(b, rows("key:\n  value", "a b"), "tracker"));
+  const r = src(b, rows("key:\n value", "a b\n"), "tracker");
+  assert.deepEqual(r.lines.slice(0, 2), ["sync: 0 new, 2 changed (rev up), 0 changed (same rev), 0 unchanged, 0 closed", "events: tracker changed 2: d1, d2"]);
+  apply(b, r);
+  assert.deepEqual(["d1", "d2"].map((id) => [card(b, id).rev, card(b, id).draft]), [[2, "key:\n value"], [2, "a b\n"]]);
+  // The summary beside the same draft: white space only, so rev stays.
+  const s = src(b, [yn("d1", { draft: "key:\n value" }), yn("d2", { draft: "a b\n", summary: "s\n" })], "tracker");
+  assert.equal(s.lines[0], "sync: 0 new, 0 changed (rev up), 1 changed (same rev), 1 unchanged, 0 closed");
+  assert.deepEqual(ev(s), []);
+});
+ok("events: an unconfirmed sync and the next one both stay until sync --events --ack <stamp>; the acknowledge clears what the stamp covers", () => {
+  const b = fresh();
+  apply(b, src(b, [yn("t1"), yn("t2"), yn("t3")], "tracker"));
+  assert.deepEqual(ackAll(b).lines, ["events: acknowledged, 1 sync of 1 source. The list is empty now"]);
+  assert.deepEqual(state(b).events, { tracker: [] });
+  assert.deepEqual(stored(b), ["events: tracker none"]);
+  // Sync A prints new t4, and its writes are never passed. Sync B runs with --confirmed and prints new t5.
+  const A = strict(b, "sync", file([yn("t1"), yn("t2"), yn("t3"), yn("t4")]), "--source", "tracker");
+  assert.deepEqual(ev(A), ["events: tracker new 1: t4"]);
+  process.env.BOARD_NOW = "2026-02-01T13:00:00Z";
+  try {
+    const B = strict(b, "sync", file([yn("t1"), yn("t2"), yn("t3"), yn("t4"), yn("t5")]), "--source", "tracker", "--confirmed");
+    assert.deepEqual(ev(B), ["events: tracker new 1: t5"]);
+  } finally { process.env.BOARD_NOW = "2026-02-01T12:00:00Z"; }
+  const two = [head("tracker"), "events: tracker new 1: t4", "events: tracker sync of 2026-02-01T13:00:00+00:00", "events: tracker new 1: t5"];
+  assert.deepEqual(stored(b), two);
+  assert.deepEqual(stored(b), two, "a reprint acknowledges nothing");
+  // A second source that is known and has nothing to report is not named by the acknowledge.
+  src(b, [yn("m1")], "mail");
+  ackAll(b);
+  const before = fs.readFileSync(b.state, "utf8");
+  src(b, [yn("m1"), yn("m2")], "mail");
+  assert.deepEqual(stored(b), [head("mail"), "events: mail new 1: m2", "events: tracker none"]);
+  assert.deepEqual(ackAll(b).lines, ["events: acknowledged, 1 sync of 1 source. The list is empty now"]);
+  assert.deepEqual(state(b).events, JSON.parse(before).events);
+  assert.deepEqual(ackAll(b).lines, ["events: nothing to acknowledge"]);
+  // The source stays known after the acknowledge, also with no card: its next item is new, not a baseline.
+  const c = fresh();
+  cmd(c, "sync", file([]), "--source", "chat", "--allow-close");
+  ackAll(c);
+  assert.deepEqual(ev(src(c, [yn("c1")], "chat")), ["events: chat new 1: c1"]);
+});
+ok("events: sync --events ends with a stamp; --ack <stamp> clears what that printing held, and the events of a later sync stay", () => {
+  const b = fresh(), later = (t, f) => { process.env.BOARD_NOW = t; try { return f(); } finally { process.env.BOARD_NOW = "2026-02-01T12:00:00Z"; } };
+  apply(b, src(b, [yn("t1")], "tracker"));
+  apply(b, src(b, [yn("m1")], "mail"));
+  const out = printed(b), stamp = stampOf(b);
+  assert.deepEqual(out, [...base("mail", 1), ...base("tracker", 1), `events: stamp ${stamp} covers every line above. After you handled them: node ${SELF} sync --events --ack ${stamp} --state ${JSON.stringify(b.state)}`]);
+  assert.equal(stampOf(b), stamp, "a reprint of the same events has the same stamp");
+  // A sync runs after the printing: the agent never saw its events. One stamp covers every source of the printing.
+  later("2026-02-01T13:00:00Z", () => apply(b, src(b, [yn("t1"), yn("t2")], "tracker")));
+  assert.notEqual(stampOf(b), stamp);
+  assert.deepEqual(strict(b, "sync", "--events", "--ack", stamp).lines, ["events: acknowledged, 2 syncs of 2 sources. 1 later sync stays, see sync --events"]);
+  assert.deepEqual(stored(b), ["events: mail none", "events: tracker sync of 2026-02-01T13:00:00+00:00", "events: tracker new 1: t2"]);
+  assert.deepEqual(state(b).events, { mail: [], tracker: [{ at: "2026-02-01T13:00:00+00:00", new: ["t2"] }] });
+  // The stamp is used up: a second acknowledge with it clears nothing.
+  const before = fs.readFileSync(b.state, "utf8");
+  const stale = `sync: --ack ${stamp}: no printing of the stored events has this stamp. A sync added events in the same second, the list changed, or the stamp is old. Nothing is cleared. Print the events again: node ${SELF} sync --events --state ${JSON.stringify(b.state)}`;
+  assert.deepEqual(strict(b, "sync", "--events", "--ack", stamp).lines, [stale]);
+  assert.equal(fs.readFileSync(b.state, "utf8"), before);
+  assert.deepEqual(ackAll(b).lines, [`events: acknowledged, 1 sync of 1 source. ${EMPTY}`]);
+  assert.deepEqual(strict(b, "sync", "--events", "--ack", stamp).lines, ["events: nothing to acknowledge"], "no event is stored: an old stamp has nothing to clear");
+  // A sync in the same second as the newest printed one: the stamp cannot tell them apart, so it clears nothing.
+  const c = fresh();
+  apply(c, src(c, [yn("t1")], "tracker"));
+  const first = stampOf(c);
+  apply(c, src(c, [yn("m1")], "mail"));
+  assert.match(strict(c, "sync", "--events", "--ack", first).lines[0], /^sync: --ack [0-9a-f]{12}: no printing of the stored events has this stamp\./);
+  assert.deepEqual(stored(c), [...base("mail", 1), ...base("tracker", 1)]);
+});
+ok("events: --ack with no stamp, or with a text that is no stamp, is refused and clears nothing", () => {
+  const b = fresh();
+  apply(b, src(b, [yn("t1")], "tracker"));
+  const before = fs.readFileSync(b.state, "utf8");
+  const bare = `sync: --ack takes the stamp of the printing that you handled. node ${SELF} sync --events --state ${JSON.stringify(b.state)} prints the events, and its last line names the stamp`;
+  assert.deepEqual(strict(b, "sync", "--events", "--ack").lines, [bare]);
+  assert.deepEqual(strict(fresh(), "sync", "--events", "--ack").lines.map((l) => l.slice(0, 27)), ["sync: --ack takes the stamp"], "also when no event is stored");
+  for (const bad of [["all"], ["2026-02-01T12:00:00+00:00"], [stampOf(b).toUpperCase()], [stampOf(b), stampOf(b)]]) assert.deepEqual(strict(b, "sync", "--events", "--ack", ...bad).lines, [bare], bad.join(" "));
+  const wrong = strict(b, "sync", "--events", "--ack", NO_STAMP);
+  assert.match(wrong.lines[0], /^sync: --ack 000000000000: no printing of the stored events has this stamp\./);
+  assert.deepEqual([wrong.code, wrong.lines.length], [1, 1]);
+  assert.equal(fs.readFileSync(b.state, "utf8"), before);
+});
+ok("events: a stamp from before a merge at the cap clears nothing; a stamp never clears an entry that holds a later sync", () => {
+  const b = fresh(), rows = [yn("t0")];
+  let hour = 0;
+  const next = () => { rows.push(yn("t" + rows.length)); process.env.BOARD_NOW = `2026-02-02T${String(hour++).padStart(2, "0")}:00:00Z`; try { apply(b, src(b, rows, "tracker")); } finally { process.env.BOARD_NOW = "2026-02-01T12:00:00Z"; } };
+  apply(b, src(b, rows, "tracker"));
+  for (let i = 0; i < 9; i++) next();
+  // Ten entries wait. The next sync merges the two oldest ones: the printing that the stamp names is no longer stored.
+  const full = stampOf(b);
+  next();
+  assert.equal(state(b).events.tracker[0].merged, 2);
+  assert.match(strict(b, "sync", "--events", "--ack", full).lines[0], /no printing of the stored events has this stamp/);
+  assert.equal(state(b).events.tracker.length, 10);
+  // Printed again, the merged entry is covered by the new stamp. A later sync stays.
+  const again = stampOf(b);
+  next();
+  assert.deepEqual(state(b).events.tracker[0].merged, 3, "the later sync moved the merge on: the oldest entry changed");
+  assert.match(strict(b, "sync", "--events", "--ack", again).lines[0], /no printing of the stored events has this stamp/);
+  const last = stampOf(b);
+  next();
+  // This time the merge took the two oldest entries too, so the stamp is refused again. With room in the list it clears.
+  assert.match(strict(b, "sync", "--events", "--ack", last).lines[0], /no printing/);
+  assert.deepEqual(ackAll(b).lines, [`events: acknowledged, 10 syncs of 1 source. ${EMPTY}`]);
+  next();
+  const one = stampOf(b);
+  next();
+  assert.deepEqual(strict(b, "sync", "--events", "--ack", one).lines, ["events: acknowledged, 1 sync of 1 source. 1 later sync stays, see sync --events"]);
+  assert.deepEqual(state(b).events.tracker.map((e) => e.new), [["t" + (rows.length - 1)]]);
+});
+ok("events: a sync that prints events of a source says how many earlier syncs of it wait; no line when none waits or when it prints no event", () => {
+  const b = fresh(), first = src(b, [yn("t1")], "tracker");
+  assert.deepEqual(waits(first), [], "a baseline has nothing before it");
+  apply(b, first);
+  const second = src(b, [yn("t1"), yn("t2")], "tracker");
+  assert.deepEqual(second.lines.slice(1, 3), ["events: tracker new 1: t2", "events: 1 earlier sync of tracker waits, see sync --events"]);
+  apply(b, second);
+  assert.deepEqual(waits(src(b, [yn("t1"), yn("t2")], "tracker")), [], "no event, no line");
+  // Two sources in one run: each has its own line after its events, and mail has none.
+  const two = cmd(b, "sync", file([yn("t1"), yn("t2"), yn("t3")]), "--source", "tracker", file([yn("m1")]), "--source", "mail");
+  assert.deepEqual(two.lines.slice(1, 4), ["events: tracker new 1: t3", "events: 2 earlier syncs of tracker wait, see sync --events", "events: mail baseline, 1 item recorded, none reported as new"]);
+  apply(b, two);
+  assert.equal(ackAll(b).lines.at(-1), "events: acknowledged, 4 syncs of 2 sources. The list is empty now");
+  assert.deepEqual(waits(src(b, [yn("t1"), yn("t2"), yn("t3"), yn("t4")], "tracker")), [], "none waits after the acknowledge");
+});
+ok("events: the list keeps the last 10 syncs of a source; older ones merge into the oldest kept entry, which says so, and no id is lost", () => {
+  const b = fresh(), rows = [yn("t0")];
+  apply(b, src(b, rows, "tracker"));
+  for (let i = 1; i <= 12; i++) { rows.push(yn("t" + i)); apply(b, src(b, rows, "tracker")); }
+  const list = state(b).events.tracker;
+  assert.equal(list.length, 10);
+  assert.deepEqual(list[0], at({ merged: 4, baseline: 1, new: ["t1", "t2", "t3"] }));
+  assert.deepEqual(list.slice(1).map((e) => e.new), Array.from({ length: 9 }, (_, i) => ["t" + (i + 4)]));
+  assert.deepEqual(stored(b).slice(0, 5), [head("tracker", ", with 3 earlier syncs merged into it"), "events: tracker baseline, 1 item recorded, none reported as new", "events: tracker new 3: t1, t2, t3",
+    head("tracker"), "events: tracker new 1: t4"]);
+  // An id that came and went inside the merged entry keeps both kinds.
+  const c = fresh(), keep = [yn("k1"), yn("k2"), yn("k3")];
+  apply(c, src(c, keep, "tracker"));
+  ackAll(c);
+  apply(c, src(c, keep.concat(yn("x")), "tracker"));
+  apply(c, src(c, keep, "tracker"));
+  for (let i = 1; i <= 9; i++) apply(c, src(c, keep.concat(yn("n" + i)), "tracker", "--allow-close"));
+  assert.deepEqual(state(c).events.tracker[0], at({ merged: 2, new: ["x"], resolved: ["x"] }));
+  assert.equal(stored(c)[0], head("tracker", ", with 1 earlier sync merged into it"));
+});
+ok("events: a state of the older shape, one object for each source, is read as one entry with no time; the next sync adds to it", () => {
+  const b = fresh();
+  apply(b, src(b, [yn("t1"), yn("t2")], "tracker"));
+  setState(b, (st) => { st.events = { tracker: { new: ["t2"], resolved: ["t0"] }, mail: { baseline: 4 }, chat: {} }; });
+  const old = ["events: chat none", "events: mail sync at a time that is not recorded", "events: mail baseline, 4 items recorded, none reported as new",
+    "events: tracker sync at a time that is not recorded", "events: tracker new 1: t2", "events: tracker resolved 1: t0"];
+  assert.deepEqual(stored(b), old);
+  // chat has an entry, so it is known: its first row is new.
+  const chat = src(b, [yn("c1")], "chat");
+  assert.deepEqual(ev(chat), ["events: chat new 1: c1"]);
+  apply(b, chat);
+  apply(b, src(b, [yn("t1"), yn("t2"), yn("t3")], "tracker"));
+  assert.deepEqual(state(b).events.tracker, [{ new: ["t2"], resolved: ["t0"] }, at({ new: ["t3"] })]);
+  assert.equal(ackAll(b).lines.at(-1), "events: acknowledged, 4 syncs of 3 sources. The list is empty now");
+  assert.deepEqual(state(b).events, { chat: [], mail: [], tracker: [] });
+});
+ok("events: a sync without --source reports no event and stores none; in a mixed run only the --source file has events", () => {
+  const b = fresh(), plainRun = sync(b, [yn("p1"), yn("p2")]);
+  assert.deepEqual(ev(plainRun), []);
+  apply(b, plainRun);
+  assert.ok(!("events" in state(b)));
+  apply(b, src(b, [yn("t1")], "tracker"));
+  const r = cmd(b, "sync", file([yn("p1"), yn("p3")]), file([yn("t1"), yn("t2")]), "--source", "tracker");
+  assert.deepEqual(ev(r), ["events: tracker new 1: t2"]);
 });
 removeTmp(tmp);

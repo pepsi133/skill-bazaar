@@ -146,6 +146,15 @@ ok("map: zero rows, fewer than --min-rows, a flag with no value, a bad equals or
   assert.equal(map({ issues: GOOD }, Object.assign({}, MAP, { rows: "issues" })).cards.length, 4);
 });
 
+ok("map: --source refuses a name outside the rule and the reserved names __proto__, constructor and prototype", () => {
+  const go = (src) => { const out = path.join(tmp, ++k + "-cards.json"); return Object.assign(sh(run, "map", put("rows.json", GOOD), "--map", put("map.json", MAP), "--source", src, "--out", out), { out }); };
+  for (const bad of ["__proto__", "constructor", "prototype", "Prototype"]) {
+    const r = go(bad);
+    assert.deepEqual([r.code, r.lines, fs.existsSync(r.out)], [1, [`map: --source ${JSON.stringify(bad.toLowerCase())}: a source is not __proto__, constructor or prototype`], false], bad);
+  }
+  assert.deepEqual(go("a/b").lines, ["map: --source <name> with 1 to 40 of a-z 0-9 _ - . ~ @ +"]);
+  assert.equal(go("proto").code, 0);
+});
 ok("map: overrides by card id or raw key; they replace tags, set the decision fields, close and drop", () => {
   const over = put("over.json", {
     "tracker-101": { priority: "now", tags: ["security"], summary: "Merged", title: "Grow the backup volume?", kind: "decision",

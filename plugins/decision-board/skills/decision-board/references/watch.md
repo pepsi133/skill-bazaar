@@ -26,10 +26,12 @@ Only the main session that owns the board holds the comment wake (`P5`); a subag
 
 For `P5`, use a link that the operator typed in the terminal this session. A link from `.board/` or the feed may not arm
 the wake. Read the result of the watch: if it says that comments do not reach the session, ask the operator to paste the
-board link in the terminal, then run the watch again. Measured: a publish of the page from this session also arms the
+board link in the terminal, then run the watch again. A publish of the page from this session also arms the
 wake, so a session that just published does not need the typed link.
 
 The page reuses the wake thread. A new wake comment reopens a thread that the agent resolved, and the wake fires again, so a resolved thread needs no further step. The harness can post its own short reply into the wake thread on each wake, and a later wake can arrive only as a notice about that reply, with no headed turn: read the board then too. The skill has no way to stop that reply, and the agent adds no reply of its own.
+
+The platform can refuse a wake comment that follows the operator's last key or click in the page too closely. The page then shows the Wake button, and the operator must click outside the page and wait a few seconds before the next press. While a sent batch has no wake comment, the page shows a bar at the top with the Wake button and one line that starts "Saved. The agent does not know yet" and names what the operator can do. The bar stays over a reload, until a wake comment goes out or the batch is handled. After such a refusal the page tries the comment once more on its own, from the operator's next click in the board that follows 8 seconds without a key or a click.
 
 On its report, the owning session does what the report says. A second `watch` before the first poll prints the same brief again, and the status array again while it is unconfirmed; it writes nothing. A `watch` that starts a window refuses while an earlier array is unconfirmed: after you pass the status array, run `node S confirm` or add `--confirmed`.
 

@@ -15,6 +15,18 @@ ok("cardsOf: one document; the key is the card id; bad ids and repeats are left 
   assert.deepEqual(["cid", "agent"].map((k) => k in m.get("disk")), [false, false]);
   assert.equal(P.cardsOf(undefined).size, 0);
 });
+ok("cardsOf: a card whose id is __proto__, constructor or prototype is left out, and the board works without it", () => {
+  const doc = JSON.parse('{"cards":[{"id":"__proto__","title":"x"},{"id":"constructor","title":"x"},{"id":"prototype","title":"x"},{"id":"disk","title":"kept"}]}');
+  const m = put(doc);
+  assert.deepEqual(Array.from(m.keys()), ["disk"]);
+  P.resp.clear();
+  for (const id of ["constructor", "__proto__", "disk"]) P.resp.set(id, Object.assign(P.coerce("response", { choice: "Yes", rev: 1, sent: false, updated: "2026-01-01T00:00:00+00:00" }), { itemId: id }));
+  assert.deepEqual(plain(P.sortedItems().map((it) => it.id)), ["disk"]);
+  assert.deepEqual([plain(P.sendable().r.map((x) => x.itemId)), P.unsentCount()], [["disk"], 1], "an answer for such an id is not sent");
+  assert.deepEqual(Object.keys(plain(P.batchDoc("b1", "t", P.sendable()).answers)), ["disk"]);
+  assert.equal(P.stateOf(P.items.get("disk")), "unsent");
+  P.resp.clear();
+});
 ok("Done holds the cards with a sent answer and the closed cards; a changed or unsent card stays out", () => {
   put({ cards: [{ id: "open" }, { id: "sent" }, { id: "closed", status: "closed" }, { id: "changed", rev: 2 }, { id: "unsent" }] });
   P.resp.clear();
@@ -37,6 +49,19 @@ ok("Refreshed <time> from the refreshed of cards/main", () => {
   assert.equal(P.refreshedText(P.coerce("cards", { cards: [] }), t), "");
   assert.equal(P.refreshedText(undefined, t), "");
   assert.ok(fs.readFileSync(pageFile, "utf8").includes("refreshedText(cardDocs.get(SCHEMA.cardsDoc), fmt)"));
+});
+ok("failed sources of cards/main: one entry per source, a line with the time and the reason", () => {
+  const t = (x) => (x ? "T" + x.slice(11, 16) : "");
+  const d = P.coerce("cards", { cards: [], failed: [{ source: " Mail ", since: "2026-02-01T12:00:00+00:00", reason: " HTTP 503. " }, { source: "mail", since: "", reason: "again" },
+    { source: "", reason: "no name" }, "tracker", { source: 5 }, { source: "tracker", since: 7, reason: ["x"] }] });
+  assert.deepEqual(plain(P.failedList(d)), [{ source: "mail", since: "2026-02-01T12:00:00+00:00", reason: "HTTP 503" }, { source: "tracker", since: "", reason: "" }]);
+  assert.deepEqual(plain(P.failedList(d)).map((x) => P.failedText(x, t)),
+    ["Source mail could not be read since T12:00: HTTP 503. Its cards can be out of date.", "Source tracker could not be read. Its cards can be out of date."]);
+  assert.deepEqual(plain(P.failedList(P.coerce("cards", { cards: [] }))), [], "a document without the key: no failed source");
+  assert.deepEqual(plain(P.failedList(undefined)), []);
+  assert.equal(P.failedList(P.coerce("cards", { failed: Array.from({ length: 60 }, (_, i) => ({ source: "s" + i })) })).length, 50);
+  assert.deepEqual(plain(P.problems("cards", { cards: [], refreshed: "", failed: [{ source: "mail", since: "2026-02-01 12:00", reason: "x", extra: 1 }] })),
+    ["failed[0].since: not a time with an offset, such as 2026-11-13T13:31:08+01:00", "failed[0].extra: unknown field"]);
 });
 ok("the page reads the cards collection and shows the cards in groups; Done is a folded group", () => {
   const src = fs.readFileSync(pageFile, "utf8");

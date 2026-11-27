@@ -47,6 +47,61 @@ ok("states: open, unsent, sent, waiting on agent, changed, closed; counts come f
   assert.equal(P.openCount(), 3);
   assert.equal(P.unsentCount(), 1);
 });
+ok("needs you: active cards that are open or changed and not of kind info; open info cards count apart", () => {
+  board([item("o"), item("i", { kind: "info", options: undefined }), item("i2", { kind: "info", options: undefined }), item("act", { kind: "action", options: undefined }),
+    item("u"), item("s"), item("c", { rev: 2 }), item("ic", { kind: "info", rev: 2 }), item("x", { status: "closed" }), item("ix", { kind: "info", status: "closed" }), item("k", { kind: "unknown" })],
+    { u: {}, s: { sent: true }, c: { sent: true, rev: 1 }, ic: { sent: true, rev: 1 }, i2: { choice: "Acknowledge", sent: true } });
+  const need = (id) => P.needsYou(P.items.get(id));
+  assert.deepEqual(["o", "i", "i2", "act", "u", "s", "c", "ic", "x", "ix", "k"].map(need), [true, false, false, true, false, false, true, false, false, false, true],
+    "an unknown kind reads as the default kind, a decision");
+  assert.deepEqual([P.needCount(), P.infoCount(), P.openCount()], [4, 2, 6], "the open count is the sum of both");
+  assert.deepEqual([P.isInfo(P.items.get("i")), P.isInfo(P.items.get("o")), P.isInfo(P.items.get("k"))], [true, false, false]);
+  assert.deepEqual(["decision", "action", "info"].map(P.kindClass), ["", " now", ""], "the kind tag of an info card is plain");
+  // A snoozed card and a card set to Not ours need nobody now.
+  P.applyConfig({ controls: { snooze: true, assign: true } }); P.setCtlDay("2026-11-13");
+  board([item("z"), item("n"), item("o")], { z: { choice: "", controls: { rev: 1, snooze: "2026-11-20" } }, n: { choice: "", controls: { rev: 1, assign: "other" } } });
+  assert.deepEqual([P.needCount(), P.infoCount()], [1, 0]);
+  P.applyConfig(null);
+  board([], {});
+  assert.deepEqual([P.needCount(), P.infoCount()], [0, 0]);
+  // The jump order: the cards that need the operator, group by group as the All tab shows them; then around again.
+  board([item("b", { priority: "soon" }), item("a", { priority: "now" }), item("i", { kind: "info", priority: "now" }), item("z", { priority: "later", blocks: "the release" }), item("s", { priority: "now" })], { s: { sent: true } });
+  const order = plain(P.needOrder(P.sortedItems(), Date.UTC(2026, 10, 13)));
+  assert.deepEqual(order, ["z", "a", "b"], "the blocked group comes first, the answered card and the info card are left out");
+  assert.deepEqual(["", "z", "a", "b", "gone"].map((last) => P.nextNeed(order, last)), ["z", "a", "b", "z", "z"]);
+  assert.equal(P.nextNeed([], "a"), "");
+  board([], {});
+});
+ok("keep as a note: the note text names the card, the note is no answer, and Send takes it", () => {
+  const it = item("k", { title: "  Renew the <b>cert</b>  ", kind: "info", options: undefined });
+  assert.equal(P.keepText(it), "Keep as a note: Renew the <b>cert</b>");
+  assert.equal(P.keepText(item("k2", { title: " " })), "Keep as a note: k2", "a card without a title: its id");
+  const note = (id, x) => Object.assign({ id, text: P.keepText(it), item: "k", created: "2026-11-13T10:00:00+00:00", sent: false, batch: "", kept: true }, x);
+  board([it, item("o")], {}, [note("n1", { text: "typed by hand", kept: undefined }), note("n2", { sent: true }), note("n3"), note("n4", { item: "o" }), note("n5", { item: "" })]);
+  const list = Array.from(P.notes.values());
+  assert.equal(P.keptNote(list, "k").id, "n3", "the unsent kept note of this card: not a typed note, not a sent one, not another card's");
+  assert.equal(P.keptNote(list, "o").id, "n4");
+  assert.equal(P.keptNote(list, "nope"), null);
+  assert.equal(P.keptNote([P.coerce("note", note("n6", { text: "Keep as a note: an older title" }))], "k").id, "n6", "a title that changed keeps its note");
+  // The kept field decides, never the text. A note that the operator typed is theirs, whatever it starts with.
+  const typed = P.coerce("note", note("n7", { kept: undefined }));
+  assert.deepEqual([typed.text, typed.kept, P.isKeep(typed), P.keptNote([typed], "k")], ["Keep as a note: Renew the <b>cert</b>", false, false, null], "typed with the same words: not a kept note");
+  for (const v of ["true", 1, null, {}, false]) assert.equal(P.isKeep(P.coerce("note", note("n8", { kept: v }))), false, "kept must be true: " + JSON.stringify(v));
+  assert.equal(P.isKeep(P.coerce("note", note("n9", { text: "other words" }))), true, "the text does not matter");
+  assert.deepEqual(Array.from(P.problems("note", note("n3"))), [], "the schema knows the field");
+  assert.equal(P.noteLine(typed, it), "About “  Renew the <b>cert</b>  ”: Keep as a note: Renew the <b>cert</b>", "a typed note gets the About prefix like every typed note");
+  assert.deepEqual([P.isKeep(P.notes.get("n3")), P.isKeep(P.notes.get("n1")), P.isKeep(P.notes.get("n5")), P.isKeep(null)], [true, false, false, false]);
+  // It is not an answer: the card stays open and counts as before. Send takes the unsent notes.
+  assert.deepEqual([P.stateOf(it), P.hasAnswer("k"), P.infoCount(), P.needCount()], ["open", false, 1, 1]);
+  const s = P.sendable();
+  assert.deepEqual([s.r.length, s.c.length, plain(s.n.map((x) => x.id))], [0, 0, ["n1", "n3", "n4", "n5"]]);
+  assert.deepEqual(plain(P.batchDoc("b1", "2026-11-13T10:05:00+00:00", { n: [P.notes.get("n3")] }).notes), { n3: { text: "Keep as a note: Renew the <b>cert</b>", item: "k" } });
+  // The list under the note box: a kept note names its card itself, a typed note gets the About prefix.
+  assert.equal(P.noteLine(P.notes.get("n3"), it), "Keep as a note: Renew the <b>cert</b>");
+  assert.equal(P.noteLine(P.notes.get("n1"), it), "About “  Renew the <b>cert</b>  ”: typed by hand");
+  assert.equal(P.noteLine(P.notes.get("n1"), undefined), "typed by hand", "a note about no card, or about a card that is gone");
+  board([], {});
+});
 ok("Send takes only answers of cards that exist, are not closed and did not change after the draft", () => {
   board([item("ok"), item("closed", { status: "closed" }), item("newer", { rev: 3 }), item("same", { rev: 2 })],
     { ok: {}, closed: {}, ghost: {}, newer: { rev: 2 }, same: { rev: 2 }, empty: { choice: "" } },

@@ -188,6 +188,8 @@ function cmdMap(a, log) {
   const rowsFile = a._[1], source = String(a.source || "").trim().toLowerCase();
   if (!rowsFile) fail("map: name the rows file");
   if (!SOURCE_RE.test(source)) fail("map: --source <name> with 1 to 40 of a-z 0-9 _ - . ~ @ +");
+  // The same refusal as sync --source of the core script, which takes the card file this command writes.
+  if (UNSAFE.has(source)) fail(`map: --source ${JSON.stringify(source)}: a source is not __proto__, constructor or prototype`);
   if (!a.out) fail("map: --out <cards.json>");
   const minRows = a["min-rows"] === undefined ? 1 : Number(a["min-rows"]);
   if (!Number.isInteger(minRows) || minRows < 1) fail("map: --min-rows <n>, a whole number of 1 or more");

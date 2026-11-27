@@ -76,6 +76,17 @@ header.bar .in { padding-block: 10px; display: grid; gap: 8px; }
 h1 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: 0.01em; }
 .counts { display: flex; gap: 14px; font-variant-numeric: tabular-nums; }
 .counts b { font-weight: 600; }
+.counts { align-items: center; }
+.counts button.need { padding: 2px 8px; }
+.counts button.need[aria-disabled="true"] { cursor: default; border-color: transparent; background: none; padding-left: 0; }
+.counts .need.on b { color: var(--now); }
+.counts .info { color: var(--muted); }
+/* The bar for "answers saved, agent not woken". Off, it stays in the page as an empty status line that takes no room. */
+.wakebar:not(.on) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.wakebar.on { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 10px; border: 1px solid var(--soon); border-radius: 6px; background: var(--soon-bg); color: var(--soon); font-weight: 600; overflow-wrap: anywhere; }
+.wakebar button { min-height: 44px; padding: 6px 16px; background: var(--now); color: var(--surface); border-color: var(--now); font-weight: 600; }
+.wakebar button:hover:not(:disabled) { background: var(--now); filter: brightness(1.08); }
+.wakebar button:focus-visible { outline-color: var(--fg); }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
 .mono { font-family: var(--mono); font-size: 12px; }
@@ -86,6 +97,8 @@ button:disabled { opacity: 0.5; cursor: default; }
 button.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); font-weight: 600; }
 button.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.08); }
 button.link { border: 0; background: none; padding: 2px 4px; min-height: 0; color: var(--accent); }
+/* A finger needs 44px: the jump to the next card, and the one-tap note of a card. */
+@media (pointer: coarse) { #needbox, button.link.keep { min-height: 44px; } }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .blocked, .due { margin: 10px 0; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; display: grid; gap: 6px; min-width: 0; }
@@ -124,6 +137,7 @@ main.in { padding-bottom: 48px; }
 }
 .card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px; display: grid; gap: 8px; min-width: 0; }
 .card.done { opacity: 0.8; }
+.card.info h2 { font-weight: 500; }
 .card.flash, .guide.flash { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent); }
 .card .gopen { justify-self: start; }
 .guide { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px; display: grid; gap: 8px; min-width: 0; margin-bottom: 10px; }
@@ -147,10 +161,19 @@ main.in { padding-bottom: 48px; }
 .tag.soon { background: var(--soon-bg); color: var(--soon); }
 .tag.later { background: var(--later-bg); color: var(--later); }
 .tag.good { background: var(--good-bg); color: var(--good); }
+.card > .tags { min-width: 0; }
+.cid { font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 100%; user-select: text; -webkit-user-select: text; }
 .tag.chip { text-transform: none; letter-spacing: 0; font-weight: 500; border-radius: 999px; padding: 1px 9px; }
 .asked { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
 .links { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 13px; min-width: 0; }
 .links a { color: var(--accent); overflow-wrap: anywhere; }
+.launch a { font-weight: 600; }
+.launch .link { min-width: 0; max-width: 100%; }
+.launch .key { overflow-wrap: anywhere; }
+.launch a:not([href]) { color: var(--muted); cursor: default; }
+.launch .tag { margin-left: 6px; white-space: nowrap; }
+.page-foot label { display: block; }
+.page-foot label input { margin-left: 0; }
 .card h2 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; text-wrap: balance; }
 .summary { margin: 0; overflow-wrap: anywhere; max-width: 70ch; min-width: 0; }
 .rich > :first-child { margin-top: 0; }
@@ -183,6 +206,7 @@ textarea { width: 100%; resize: vertical; min-height: 52px; background: var(--bg
 .page-foot span { display: block; }
 .empty { padding: 28px 8px; text-align: center; color: var(--muted); }
 .msg { padding: 8px 10px; border-radius: 6px; background: var(--now-bg); color: var(--now); }
+.srcfail { margin: 10px 0; padding: 8px 10px; border-radius: 6px; background: var(--soon-bg); color: var(--soon); font-size: 13px; display: grid; gap: 4px; overflow-wrap: anywhere; }
 .notes { margin-top: 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 12px; display: grid; gap: 8px; }
 .notes h3 { margin: 0; font-size: 13px; font-weight: 600; }
 .nlist { display: grid; gap: 4px; }
@@ -228,13 +252,14 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
 
 <header class="bar">
   <div class="in">
+    <div id="wakebar" class="wakebar"><button id="waketop" type="button" hidden>Wake the agent</button><span id="waketext" role="status"></span></div>
     <div class="row">
       <h1 id="ttl" class="grow">Decision board</h1>
       <span id="sync" class="small muted" aria-live="polite">Loading</span>
       <button id="refresh" type="button" title="Reload from the database">Refresh</button>
     </div>
     <div class="row">
-      <div class="counts"><span>Open <b id="c-open">0</b></span><span>Unsent <b id="c-unsent">0</b></span></div>
+      <div class="counts"><button id="needbox" class="need" type="button" title="Go to the next card that needs you" aria-disabled="true">Needs you <b id="c-need">0</b></button><span id="infobox" class="info" hidden>Info <b id="c-info">0</b></span><span>Unsent <b id="c-unsent">0</b></span></div>
       <span id="lastbatch" class="small muted grow"></span>
       <span id="refreshed" class="small muted"></span>
       <button id="send" class="primary" type="button" disabled>Send (0)</button>
@@ -245,6 +270,7 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
 </header>
 
 <div class="in">
+  <div id="srcfail" class="srcfail" hidden role="status" aria-label="Sources that could not be read"></div>
   <section id="agentnow" class="agentnow" hidden aria-label="Agent status"></section>
   <section id="due" class="due" hidden aria-label="Due today"></section>
   <section id="blocked" class="blocked" aria-label="Blocked on you"></section>
@@ -268,7 +294,7 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
     <div id="nlist" class="nlist"></div>
   </section>
   <section id="archived" class="notes" hidden aria-label="Archived guides"></section>
-  <footer id="foot" class="page-foot"><span id="zone" class="small muted"></span><span id="settings" class="small muted" hidden></span></footer>
+  <footer id="foot" class="page-foot"><span id="zone" class="small muted"></span><span id="settings" class="small muted" hidden></span><label id="launchsw" class="small muted" hidden><input type="checkbox" id="launchdev"> Show launch keys on this device</label></footer>
 </main>
 
 <script>
@@ -285,9 +311,11 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
   var LINGER_MS = 4000;          // done, dismiss, Not ours and snooze keep the card in place this long, with Undo
   // The agent's status (meta/status, coerced) and this viewer's seen map of cards (id -> updated; null: first visit).
   var agentStatus = null, seenCards = null; var CKEY = "decision-board-cards-seen-v1";
+  // Launch keys show on a device only when its switch is on. Without a stored choice a device with a mouse starts on, a phone off.
+  var LKEY = "decision-board-launch-v1", launchOn = false;
   var nowKey = null;
   // The comments capability, the meta/wake document (the thread every wake writes into) and the notice under Send.
-  var comments = null, commentsOff = false, wakeDoc = null, wakeOutcome = "", wakeTimer = 0;
+  var comments = null, commentsOff = false, wakeDoc = null, wakeOutcome = "", wakePress = false, wakeTimer = 0;
   // The state a lingering card keeps, or "" (read by cardState in "pure").
   function lingerOf(id) { var x = lingerUntil.get(id); return x && x.until > clockMs() ? x.state : ""; }
   var inflight = new Map();   // itemId -> number of writes in flight
@@ -328,6 +356,8 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
   function saveFilter() { try { localStorage.setItem(FKEY, JSON.stringify(f)); } catch (e) {} }
   function saveSeen() { try { localStorage.setItem(SKEY, JSON.stringify(seen)); } catch (e) {} }
   try { seenCards = seenFrom(localStorage.getItem(CKEY)); } catch (e) { seenCards = null; }
+  try { var lv = localStorage.getItem(LKEY); launchOn = lv === "1" || (lv !== "0" && window.matchMedia("(hover: hover) and (pointer: fine)").matches); } catch (e) {}
+  function saveLaunch() { try { localStorage.setItem(LKEY, launchOn ? "1" : "0"); } catch (e) {} }
   function saveCardsSeen() { try { localStorage.setItem(CKEY, JSON.stringify(seenCards)); } catch (e) {} }
   // The number of cards that show the agent-changed dot.
   function dotCount() { var n = 0; items.forEach(function (it) { if (dotOn(it, seenCards)) n++; }); return n; }
@@ -347,16 +377,21 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
   // objects, m:<kind> map from an id to an object, o:<kind> one object or absent,
   // d a time stamp: ISO 8601 with an offset, or empty.
   var SCHEMA = {
-    max: { list: 50, options: 8, links: 10, s: 300, t: 20000, g: 200000, line: 60, result: 200, statusBytes: 500 },
+    max: { list: 50, options: 8, links: 10, launch: 6, s: 300, t: 20000, g: 200000, line: 60, result: 200, statusBytes: 500 },
     idRe: /^(?!\.\.?$)[A-Za-z0-9_\-.~:@+]{1,100}$/,
     stampRe: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?[+-]\d{2}:\d{2}$/,
     // The one cards document: cards/main holds the card list and the time of the last sync.
     cardsDoc: "main",
-    cards: { cards: "a:item", refreshed: "d" },
+    cards: { cards: "a:item", refreshed: "d", failed: "a:fail" },
+    // A source whose last fetch failed: its name, the time of the first failure and a short reason.
+    fail: { source: "s", since: "d", reason: "s" },
     item: { id: "s", title: "s", summary: "t", evidence: "t", draft: "t", draft_label: "s", options: "L", recommendation: "s", priority: "s",
       source: "s", rev: "r", kind: "s", blocks: "s", status: "s", created: "d", updated: "d",
-      links: "a:link", tags: "l", first_asked: "o:asked", due: "s", input: "s", source_key: "s", result: "s", result_at: "d" },
+      links: "a:link", launch: "a:launch", tags: "l", first_asked: "o:asked", due: "s", input: "s", source_key: "s", result: "s", result_at: "d" },
     link: { label: "s", url: "t" },
+    // A launch key: a name that a helper program on the operator's computer looks up. The page builds the URL.
+    launch: { action: "s", name: "s", label: "s" },
+    launchActions: ["term", "tmux", "ssh", "claude", "ide"], launchNameRe: /^[a-z0-9][a-z0-9-]{0,63}$/, launchScheme: "board-launcher",
     asked: { date: "s", who: "s" },
     response: { itemId: "s", choice: "s", note: "t", rev: "r", updated: "d", sent: "b", batch: "s", history: "a:hist",
       controls: "o:ctl", controls_sent: "o:ctl" },
@@ -371,7 +406,8 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
     status: { now: "s", next: "l", waiting: "s", updated: "d", watch: "o:watch" },
     watch: { started: "d", until: "d" },
     wake: { thread: "s", updated: "d", mode: "s", last: "d" },
-    note: { id: "s", text: "t", item: "s", created: "d", sent: "b", batch: "s" },
+    // kept: true on the note that "Keep as a note" made. A note that the operator typed never has it.
+    note: { id: "s", text: "t", item: "s", created: "d", sent: "b", batch: "s", kept: "b" },
     guide: { id: "s", kind: "s", title: "s", body: "g", sections: "a:section", status: "s", created: "d", updated: "d", item: "s" },
     section: { id: "s", title: "s", body: "g", updated: "d" },
     kinds: [{ id: "decision", label: "Decision" },
@@ -735,9 +771,11 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
   function refreshedText(d, show) { return d && d.refreshed && show(d.refreshed) ? "Refreshed " + show(d.refreshed) : ""; }
   // The cards of cards/main by card id, the key that responses, batches, notes and guides use.
   // A card without a valid id and a repeated id are left out; the first wins.
+  // A card id that is a special key of a plain object is never a card, whatever tool wrote the document.
+  var UNSAFE_IDS = ["__proto__", "constructor", "prototype"];
   function cardsOf(d) {
     var out = new Map();
-    (d && Array.isArray(d.cards) ? d.cards : []).forEach(function (c) { if (SCHEMA.idRe.test(c.id) && !out.has(c.id)) out.set(c.id, c); });
+    (d && Array.isArray(d.cards) ? d.cards : []).forEach(function (c) { if (SCHEMA.idRe.test(c.id) && UNSAFE_IDS.indexOf(c.id) < 0 && !out.has(c.id)) out.set(c.id, c); });
     return out;
   }
 
@@ -762,6 +800,55 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
       if (!isObj(l) || out.length >= SCHEMA.max.links || linkProblem(l.url)) return;
       var u = new URL(l.url);
       out.push({ href: u.href, text: str(l.label) || u.hostname, host: u.hostname });
+    });
+    return out;
+  }
+  // Why a launch key is not valid, or "" when it is. A key holds two names and never a URL: the page writes the
+  // scheme itself, so a card cannot carry a link to another scheme.
+  function launchProblem(l) {
+    if (!isObj(l)) return "not an object";
+    if (SCHEMA.launchActions.indexOf(l.action) < 0) return "action: not one of " + SCHEMA.launchActions.join(", ");
+    if (typeof l.name !== "string" || !/^[a-z0-9-]{1,64}$/.test(l.name)) return "name: use 1 to 64 of a-z 0-9 -";
+    if (!SCHEMA.launchNameRe.test(l.name)) return "name: start with a letter or a digit";
+    return "";
+  }
+  // The characters that a launch label never shows: control, format, unassigned and private-use characters, every
+  // separator, the characters that a renderer ignores, and the characters that look blank (a braille blank, the Hangul
+  // fillers). The classes come from Unicode properties. An engine without them uses the list alone.
+  var LAUNCH_BLANK = "\\u0000-\\u0020\\u007F-\\u00A0\\u00AD\\u034F\\u061C\\u115F\\u1160\\u1680\\u17B4\\u17B5\\u180B-\\u180F\\u2000-\\u200F\\u2028-\\u202F\\u205F-\\u206F\\u2800\\u3000\\u3164\\uFE00-\\uFE0F\\uFEFF\\uFFA0\\uFFF0-\\uFFFC";
+  var launchBlankRe;
+  try { launchBlankRe = new RegExp("[\\p{C}\\p{Z}\\p{Default_Ignorable_Code_Point}\\u{1D159}" + LAUNCH_BLANK + "]+", "gu"); }
+  catch (e) { launchBlankRe = new RegExp("[" + LAUNCH_BLANK + "]+", "g"); }
+  // The label of a launch key as the page shows it: each run of such characters becomes one space, one line, at most
+  // SCHEMA.max.line characters. Such characters can make a label read as a different key, or push the key out of view.
+  function launchLabel(v) {
+    // The cut counts code points, so it never leaves half of a surrogate pair.
+    return Array.from(str(str(v).replace(launchBlankRe, " ").replace(/\s+/g, " "))).slice(0, SCHEMA.max.line).join("").trim();
+  }
+  // A label that reads like the action/name of a key other than its own key (key). The page then shows no label.
+  // Full-width letters and other slashes count, and so does a key-like part inside a longer label.
+  function launchMimic(label, key) {
+    var s = launchLabel(label), re = new RegExp("(?:^|[^a-z0-9])(" + SCHEMA.launchActions.join("|") + ") ?[/\\\\\u2044\u2215\u2571\u29F8] ?([a-z0-9-]*)", "g"), m;
+    try { s = s.normalize("NFKC"); } catch (e) {}
+    s = s.toLowerCase();
+    while ((m = re.exec(s))) if (m[1] + "/" + m[2] !== key) return true;
+    return false;
+  }
+  // How long a launch key that is new on an open card stays without a link.
+  var LAUNCH_WAIT_MS = 2000;
+  // The launch keys that this page showed in this visit, card id -> { had, fresh, timer }. had: the keys of the last
+  // render. fresh: key -> the time its wait ends. It belongs to the page, not to the element of the card: a card
+  // that leaves the card list and comes back gets a new element, and its keys are still compared with these.
+  var launchSeen = new Map();
+  // The launch keys a card shows: the valid ones, at most SCHEMA.max.launch. key is action/name. A key with a label
+  // shows the label as the link and always the key after it. A label that reads like another key is not shown.
+  function validLaunch(it) {
+    var out = [];
+    (Array.isArray(it.launch) ? it.launch : []).forEach(function (l) {
+      if (out.length >= SCHEMA.max.launch || launchProblem(l)) return;
+      var key = l.action + "/" + l.name, label = launchLabel(l.label);
+      if (launchMimic(label, key)) label = "";
+      out.push({ href: SCHEMA.launchScheme + "://" + key, text: label || key, key: key, labelled: !!label });
     });
     return out;
   }
@@ -1118,25 +1205,54 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
     var part = u > nowMs ? ", watcher planned until " + fmtTime(watch.until) : u !== -Infinity ? ", watcher window ended " + fmtTime(watch.until) : ", no watcher started";
     return (plan.mode === "poll" ? "Wake: poll every " : "Wake: a comment on Send, and a poll every ") + durText(plan.poll_seconds) + part;
   }
-  // The line under Send for a wake outcome.
-  function wakeNotice(plan, outcome) {
+  // The remedy phrases of a wake that did not go out. The line under Send (wakeNotice) and the bar at the top
+  // (wakeOwedText) both take them from here, so the two cannot drift.
+  var WAKE_TAP = "tap Wake the agent";
+  var REMEDY = { gesture: "click outside the board, wait a few seconds, then " + WAKE_TAP, consent: "allow comments from this page, then " + WAKE_TAP,
+    many: "too many wakes just now", minute: WAKE_TAP + " in a minute", notReady: "The wake is not ready yet: tap Wake in a moment.",
+    noSession: "No agent session takes comments here", tell: "tell the agent to read the board" };
+  function capFirst(t) { return t.charAt(0).toUpperCase() + t.slice(1); }
+  function pollPicks(plan) { return "the poll every " + durText(plan.poll_seconds) + " picks it up"; }
+  // The line under Send for a wake outcome. press: the outcome came from the Wake button, so no batch went out in that press.
+  function wakeNotice(plan, outcome, press) {
     if (plan.mode === "off") return "Sent. Tell the agent to read the board.";
     if (plan.mode === "poll") return "Sent. The watcher picks it up within " + durText(plan.poll_seconds) + ".";
     var both = plan.mode === "both";
     if (outcome === "no_capability") return both
-      ? "Sent. This page cannot post comments: ask the agent to republish it. The poll every " + durText(plan.poll_seconds) + " picks it up."
+      ? "Sent. This page cannot post comments: ask the agent to republish it. " + capFirst(pollPicks(plan)) + "."
       : "Sent. This page cannot post comments: ask the agent to republish it, and to read the board.";
     if (outcome === "not_ready") return "Not ready yet. Try again in a moment.";
-    if (outcome === "not_ready_sent") return "Sent. The wake is not ready yet: tap Wake in a moment.";
+    if (outcome === "not_ready_sent") return "Sent. " + REMEDY.notReady;
     if (outcome === "sent") return "Sent, and the agent was woken by a comment.";
     if (outcome === "sent_time_unsaved") return "Sent, and the agent was woken. The wake time was not saved.";
     if (outcome === "sent_unsaved") return "Sent, and the agent was woken. The thread was not saved, so the next wake starts a new one.";
     if (outcome === "mark_sent") return "Sent, but some answers were not marked sent. The agent was woken.";
-    if (outcome === "gesture") return "Sent. Tap Wake the agent to send the comment.";
-    if (outcome === "consent_required") return "Sent. Allow comments from this page, then tap Wake the agent.";
-    if (outcome === "rate_limited") return "Sent. Too many wakes just now; tap Wake the agent in a minute.";
-    return both ? "Sent. No agent session takes comments here; the poll every " + durText(plan.poll_seconds) + " picks it up."
-      : "Sent. No agent session takes comments here; tell the agent to read the board.";
+    // gesture: the platform refused a comment that came too soon after the last key or click inside the page.
+    if (outcome === "gesture") return (press ? "" : "Sent. ") + "The wake comment did not go out. " + capFirst(REMEDY.gesture) + (press ? " again." : ".");
+    if (outcome === "consent_required") return (press ? "" : "Sent. ") + capFirst(REMEDY.consent) + ".";
+    if (outcome === "rate_limited") return (press ? "" : "Sent. ") + capFirst(REMEDY.many) + "; " + REMEDY.minute + ".";
+    return "Sent. " + REMEDY.noSession + "; " + (both ? pollPicks(plan) : REMEDY.tell) + ".";
+  }
+  // The line of the bar at the top while a batch waits and no wake comment went out for it.
+  // It starts with WAKE_OWED_HEAD and then names what to do for the last outcome of a wake in this visit. With no
+  // outcome, as after a reload, it says to tap Wake. tries: the refused presses on Wake since the Send. Each one
+  // changes the line, so the operator sees that the press was taken and a screen reader says the line again.
+  var WAKE_OWED_HEAD = "Saved. The agent does not know yet";
+  function wakeOwedText(plan, outcome, tries) {
+    var pre = tries > 0 ? "Not sent yet" + (tries > 1 ? ", " + tries + " tries" : "") + ". " : "", rest;
+    if (outcome === "gesture") rest = ": " + REMEDY.gesture + ".";
+    else if (outcome === "consent_required") rest = ": " + REMEDY.consent + ".";
+    else if (outcome === "rate_limited") rest = ": " + REMEDY.many + ". " + capFirst(REMEDY.minute) + ".";
+    else if (outcome === "not_ready" || outcome === "not_ready_sent") rest = ". " + REMEDY.notReady;
+    else if (["", "sent", "sent_unsaved", "sent_time_unsaved", "mark_sent", "none", "no_capability"].indexOf(outcome) >= 0) rest = ": " + WAKE_TAP + ".";
+    else rest = ". " + REMEDY.noSession + ": " + (plan.mode === "both" ? pollPicks(plan) : REMEDY.tell) + ".";
+    return pre + WAKE_OWED_HEAD + rest;
+  }
+  // A batch waits for a wake: its status is sent and it is not older than the last wake comment (last, a stamp or "").
+  // Instants, never text. A batch of the same instant as the wake waits. A batch with an unreadable time does not count.
+  function wakeOwed(list, last) {
+    var at = stampMs(last);
+    return list.some(function (b) { var made = stampMs(b.created); return b.status === "sent" && made !== -Infinity && made >= at; });
   }
   // The text of the wake comment: never an answer, a batch id or a card.
   var WAKE_TEXT = "Read the decision board: answers were sent.";
@@ -1218,8 +1334,53 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
     return gs.concat([other, done]);
   }
   // A card with an answer and a control counts once.
-  function unsentCount() { var s = sendable(), ids = {}; s.r.concat(s.c).forEach(function (x) { ids[x.itemId] = true; }); return Object.keys(ids).length + s.n.length; }
+  function unsentCount() { var s = sendable(), ids = Object.create(null); s.r.concat(s.c).forEach(function (x) { ids[x.itemId] = true; }); return Object.keys(ids).length + s.n.length; }
   function openCount() { var n = 0; items.forEach(function (it) { var s = stateOf(it); if ((s === "open" || s === "changed") && cardState(it) === "active") n++; }); return n; }
+
+  // ---- keep as a note. One tap on a card adds a free note about that card, with no typing. The text names the card,
+  // so the note stands alone in the batch. It is a note in the notes collection, never an answer to the card.
+  // The field kept marks it. The text never does: the operator can type the same words, and that note is theirs.
+  // A note without the field counts as typed, also a kept note from a page that does not know the field: the page removes no note
+  // on a guess. Such a note stays in the list under the note box with its Remove button.
+  var KEEP_PREFIX = "Keep as a note: ";
+  function keepText(it) { return KEEP_PREFIX + (str(it.title) || it.id); }
+  function isKeep(x) { return !!x && !!x.item && x.kept === true; }
+  // The unsent kept note of a card, or null. A title that changed keeps its note.
+  function keptNote(list, id) { return list.filter(function (x) { return !x.sent && x.item === id && isKeep(x); })[0] || null; }
+  // The text of a note in the list under the note box. A kept note names its card itself.
+  function noteLine(x, about) { return (about && !isKeep(x) ? "About “" + (about.title || about.id) + "”: " : "") + x.text; }
+
+  // ---- failed sources. cards/main lists the sources whose last fetch failed: one entry per source, at most max.list.
+  function failedList(d) {
+    var seen = {}, out = [];
+    (d && Array.isArray(d.failed) ? d.failed : []).forEach(function (x) {
+      var s = str(x.source).toLowerCase();
+      if (!s || own(seen, s) || out.length >= SCHEMA.max.list) return;
+      seen[s] = true; out.push({ source: s, since: x.since, reason: str(x.reason).replace(/[.\s]+$/, "") });
+    });
+    return out;
+  }
+  // The line of one failed source. show turns a stamp into the text of a time, or "".
+  function failedText(x, show) {
+    var when = show(x.since);
+    return "Source " + x.source + " could not be read" + (when ? " since " + when : "") + (x.reason ? ": " + x.reason : "") + ". Its cards can be out of date.";
+  }
+
+  // ---- needs you. A card needs the operator now when it is active, open or changed, and its kind is not info.
+  // An open info card is only for reading: it counts apart, and its kind tag is plain.
+  function isInfo(it) { return kindOf(it) === "info"; }
+  function needsYou(it) { var s = stateOf(it); return (s === "open" || s === "changed") && cardState(it) === "active" && !isInfo(it); }
+  function needCount() { var n = 0; items.forEach(function (it) { if (needsYou(it)) n++; }); return n; }
+  function infoCount() { return openCount() - needCount(); }
+  function kindClass(k) { return isDefaultKind(k) || k === "info" ? "" : " now"; }
+  // The ids of the cards that need the operator, in the order of the All tab: group by group. now: the time in ms.
+  function needOrder(sorted, now) {
+    var out = [];
+    groupCards(sorted, now).forEach(function (g) { g.cards.forEach(function (it) { if (needsYou(it)) out.push(it.id); }); });
+    return out;
+  }
+  // The card after the one of the last jump, and the first again after the last. "" when no card needs the operator.
+  function nextNeed(ids, last) { return ids.length ? ids[(ids.indexOf(last) + 1) % ids.length] : ""; }
 
   // ---- card text formatter. Escapes HTML first, then adds only the tags below.
   // Markers: blank line = paragraph, "- " = bullet, "1. " = numbered step, "### " = heading,
@@ -1394,6 +1555,8 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
     c.state = h("span", { class: "tag" });
     c.kind = h("span", { class: "tag" });
     c.due = h("span", { class: "tag", hidden: true });
+    // The id of the card, as text that the operator can select and copy. Never a button.
+    c.cid = h("span", { class: "cid" });
     c.blocks = h("div", { class: "blocks" });
     c.changed = h("div", { class: "changed", hidden: true });
     c.result = h("div", { class: "result", hidden: true });
@@ -1402,6 +1565,7 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
     c.asked = h("div", { class: "asked", hidden: true });
     c.chips = h("div", { class: "tags chips", hidden: true });
     c.links = h("div", { class: "links", hidden: true });
+    c.launch = h("div", { class: "links launch", hidden: true });
     c.summary = h("div", { class: "summary rich" });
     c.evBody = h("div", { class: "evidence rich" });
     c.ev = h("details", null, h("summary", { text: "Evidence" }), c.evBody);
@@ -1412,15 +1576,17 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
     c.save = h("span", { class: "small muted" });
     c.clear = h("button", { class: "link small", type: "button", text: "Clear choice" });
     c.about = h("button", { class: "link small", type: "button", text: "Free note about this card" });
+    c.keep = h("button", { class: "link small keep", type: "button", text: "Keep as a note" });
+    c.keep.addEventListener("click", function () { keepNote(c.it.id); });
     c.guide = h("button", { class: "link small gopen", type: "button", text: "Open guide", hidden: true });
     c.guide.addEventListener("click", function () { var g = guideForItem(Array.from(guides.values()), c.it.id); if (g) openGuide(g.id); });
     c.about.addEventListener("click", function () { noteItem = c.it.id; render(); $("newnote").focus(); bringIntoView($("about"), false); });
     buildControls(c);
     c.el = h("article", { class: "card", id: cardDomId(it.id), "data-item": it.id },
-      h("div", { class: "tags" }, c.dot, c.pri, c.kind, c.due, c.state),
-      c.chead, c.chips, c.asked, c.blocks, c.changed, c.result, c.guide, c.summary, c.draft, c.links, c.ev, c.form, c.ta,
+      h("div", { class: "tags" }, c.dot, c.pri, c.kind, c.due, c.state, c.cid),
+      c.chead, c.chips, c.asked, c.blocks, c.changed, c.result, c.guide, c.summary, c.draft, c.links, c.launch, c.ev, c.form, c.ta,
       c.banner, c.ctl, c.snz, c.panel,
-      h("div", { class: "foot" }, c.save, h("span", null, c.about, c.clear)), c.slimrow);
+      h("div", { class: "foot" }, c.save, h("span", null, c.keep, c.about, c.clear)), c.slimrow);
     c.optKey = null;
     c.ta.addEventListener("input", function () {
       setSave(c, "Typing");
@@ -1673,6 +1839,37 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
       });
     }
     c.links.hidden = !links.length;
+    // A launch key must open with target="_blank": the launch then starts from the main frame of a new tab,
+    // where the sandbox gate of the frame of an artifact does not apply. A link without it depends on the sandbox flags of that frame.
+    // An agent can change a key while the operator looks at the card, also under the same label. A key whose
+    // action/name is new on a card that this page already showed gets the tag "changed", and for LAUNCH_WAIT_MS it is
+    // text without an href. No href covers every way to open a link: a click, Enter, a middle click, the menu of the
+    // browser and a drag. An <a> without an href has no role, so for that time it carries role="link" and
+    // aria-disabled="true". The link that replaces it is a new element with neither. The first render of a card in
+    // this visit and the switch of the device mark nothing.
+    var all = validLaunch(it), keys = launchOn ? all : [], ls = launchSeen.get(it.id);
+    if (!ls) launchSeen.set(it.id, ls = { had: null, fresh: Object.create(null), timer: false });
+    if (ls.had) all.forEach(function (k) { if (ls.had.indexOf(k.key) < 0 && !own(ls.fresh, k.key)) ls.fresh[k.key] = now + LAUNCH_WAIT_MS; });
+    ls.had = all.map(function (k) { return k.key; });
+    Object.keys(ls.fresh).forEach(function (k) { if (ls.had.indexOf(k) < 0) delete ls.fresh[k]; });
+    // 0: not changed. 1: changed, a link. 2: changed, no link yet.
+    var marks = keys.map(function (k) { return !own(ls.fresh, k.key) ? 0 : ls.fresh[k.key] > now ? 2 : 1; });
+    var launchKey = JSON.stringify([keys, marks]);
+    if (c.launchKey !== launchKey) {
+      c.launchKey = launchKey; c.launch.textContent = "";
+      keys.forEach(function (k, i) {
+        c.launch.append(h("span", { class: "link" },
+          marks[i] === 2 ? h("a", { role: "link", "aria-disabled": "true", text: k.text }) : h("a", { href: k.href, target: "_blank", rel: "noopener noreferrer", text: k.text }),
+          k.labelled ? h("span", { class: "small muted key", text: " " + k.key }) : null,
+          marks[i] ? h("span", { class: "tag soon", text: "changed" }) : null));
+      });
+    }
+    // One timer per card id renders again when the wait is over. A timer that fires early is set again here.
+    if (marks.indexOf(2) >= 0 && !ls.timer) {
+      ls.timer = true;
+      setTimeout(function () { ls.timer = false; schedule(); }, LAUNCH_WAIT_MS + 50);
+    }
+    c.launch.hidden = !keys.length;
     c.asked.textContent = askedText(it.first_asked, now, cfg.tz);
     c.asked.hidden = !c.asked.textContent;
   }
@@ -1682,9 +1879,12 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
     c.pri.className = "tag " + priClass(it.priority);
     c.pri.textContent = priLabel(it.priority);
     c.title.textContent = it.title || it.id;
+    c.cid.textContent = it.id;
+    c.cid.setAttribute("title", it.id);
     c.kind.textContent = kindLabel(k);
     c.kind.hidden = isDefaultKind(k);
-    c.kind.className = "tag" + (isDefaultKind(k) ? "" : " now");
+    c.kind.className = "tag" + kindClass(k);
+    c.el.classList.toggle("info", k === "info");
     var di = dueInfo(it, lastDay);
     c.due.textContent = di ? di.text : "";
     c.due.className = "tag" + (di && di.cls ? " " + di.cls : "");
@@ -1705,6 +1905,9 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
     c.guide.hidden = !cg;
     c.guide.title = cg ? (cg.title || cg.id) : "";
     c.ev.hidden = !it.evidence;
+    var kept = !!keptNote(Array.from(notes.values()), it.id);
+    c.keep.textContent = kept ? "Kept as a note. Undo" : "Keep as a note";
+    c.keep.setAttribute("aria-pressed", kept ? "true" : "false");
     var lab = stateLabel(it);
     c.state.className = "tag" + (lab === "unsent" || lab === "changed" || lab === "waiting" ? " soon" : (lab === "sent" ? " good" : ""));
     c.state.textContent = STATE_TEXT[lab] || lab;
@@ -1775,7 +1978,13 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
 
     // header: every count comes from the items and responses
     var n = unsentCount(), b = $("send");
-    $("c-open").textContent = openCount();
+    var need = needCount(), info = infoCount();
+    $("c-need").textContent = need;
+    $("needbox").classList.toggle("on", need > 0);
+    // aria-disabled, not disabled: a button that holds the keyboard focus keeps it when the count reaches 0.
+    $("needbox").setAttribute("aria-disabled", need === 0 ? "true" : "false");
+    $("c-info").textContent = info;
+    $("infobox").hidden = info === 0;
     $("c-unsent").textContent = n;
     b.textContent = sending ? "Sending (" + n + ")" : "Send to " + cfg.agent + " (" + n + ")";
     b.disabled = sending || n === 0 || !ready();
@@ -1786,10 +1995,21 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
         (isHandled(lb) ? "handled" + (doneAt ? " " + doneAt : "") : "not handled yet")
       : (loaded.batches ? "Nothing sent yet" : "");
     $("refreshed").textContent = refreshedText(cardDocs.get(SCHEMA.cardsDoc), fmt);
+    renderFailed(failedList(cardDocs.get(SCHEMA.cardsDoc)));
     $("zone").textContent = zoneNote(cfg.tz);
     $("settings").textContent = cfg.settings; $("settings").hidden = !cfg.settings;
-    $("wake").hidden = !(wakeOutcome === "gesture" || wakeOutcome === "consent_required" || wakeOutcome === "rate_limited" || wakeOutcome === "not_ready" || wakeOutcome === "not_ready_sent");
-    $("wakestate").textContent = wakeOutcome ? wakeNotice(cfg.wake, wakeOutcome) : "";
+    $("launchsw").hidden = !Array.from(items.values()).some(function (it) { return validLaunch(it).length; });
+    $("launchdev").checked = launchOn;
+    // The bar at the top: answers are saved and the agent was not woken. While it shows, it has the one Wake button
+    // and the one message: the button beside Send and the line under Send are away. A focus on its button moves on when it goes.
+    var owed = wakeWaiting(), top = $("waketop");
+    $("wake").hidden = owed || !(wakeOutcome === "gesture" || wakeOutcome === "consent_required" || wakeOutcome === "rate_limited" || wakeOutcome === "not_ready" || wakeOutcome === "not_ready_sent");
+    $("wakestate").textContent = wakeOutcome && !owed ? wakeNotice(cfg.wake, wakeOutcome, wakePress) : "";
+    if (!owed && !top.hidden && document.activeElement === top) $("needbox").focus();
+    $("wakebar").classList.toggle("on", owed);
+    top.hidden = !owed;
+    var owedText = owed ? wakeOwedText(cfg.wake, wakeLast, wakeTries) : "";
+    if ($("waketext").textContent !== owedText) $("waketext").textContent = owedText;
     $("ttl").textContent = boardTitle(meta);
     document.title = boardTitle(meta).replace(/\s*\[DB\]\s*$/i, "") + " [DB]";
     $("newnote").placeholder = "A message to " + cfg.agent + " that is not tied to an item. It goes out with the next batch.";
@@ -1879,7 +2099,7 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
       var k = kindOf(it);
       list.append(h("button", { type: "button", class: "brow", onclick: function () { goToCard(it.id); } },
         h("span", { class: "bt" },
-          h("span", { class: "tag" + (isDefaultKind(k) ? "" : " now"), text: kindLabel(k) }),
+          h("span", { class: "tag" + kindClass(k), text: kindLabel(k) }),
           h("span", { class: "tt", text: it.title || it.id })),
         h("span", { class: "bb", text: "Blocks: " + blocksOf(it) })));
     });
@@ -1935,6 +2155,16 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
     $("nosum").textContent = rows.length + " not ours - " + (box.open ? "hide" : "show");
     placeCards($("nolist"), rows);
   }
+  // The bar of failed sources: one line of text per source. Hidden when no source failed.
+  var failedKey = null;
+  function renderFailed(rows) {
+    var box = $("srcfail"), lines = rows.map(function (x) { return failedText(x, fmt); }), key = JSON.stringify(lines);
+    box.hidden = !rows.length;
+    if (key === failedKey) return;
+    failedKey = key;
+    box.textContent = "";
+    lines.forEach(function (t) { box.append(h("div", { text: t })); });
+  }
   // A tap on a "Blocked on you" or "Due today" entry or a guide's card link: select the tab of the card, render,
   // unfold the card's group if it is folded, and only then scroll.
   function goToCard(id) {
@@ -1947,6 +2177,15 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
     var fold = c.el.closest("details.grp");
     if (fold) fold.open = true;
     bringIntoView(c.el, true);
+  }
+  // A tap on "Needs you": go to the next card that needs the operator. A further tap goes to the one after it. A
+  // card that was answered in between is out of the list, so the next tap starts at the first card again.
+  var needAt = "";
+  function goToNeed() {
+    var id = nextNeed(needOrder(sortedItems(), clockMs()), needAt);
+    if (!id) return;
+    needAt = id;
+    goToCard(id);
   }
   // Scroll an element to just below the sticky header. The header height changes with the
   // width of the screen and the text in it, so measure it at the time of the tap.
@@ -2070,7 +2309,7 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
       .sort(function (a, b) { return cmpStamp(a.created, b.created); })
       .forEach(function (x) {
         var about = x.item && items.get(x.item);
-        box.append(h("div", { class: "nitem" }, h("span", { text: (about ? "About “" + (about.title || about.id) + "”: " : "") + x.text }),
+        box.append(h("div", { class: "nitem" }, h("span", { text: noteLine(x, about) }),
           h("button", { class: "link small", type: "button", text: "Remove", onclick: function () { removeNote(x.id); } })));
       });
   }
@@ -2157,6 +2396,27 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
     }, function (e) { $("notestate").textContent = "Not saved: " + errText(e); });
   }
   function removeNote(id) { if (db) db.doc("notes/" + id).delete().catch(function (e) { showMsg(errText(e)); }); }
+  // "Keep as a note" on a card: one tap adds a note about the card for the next batch, a second tap removes it
+  // again. The note shows in the list under the note box with its Remove button. No response is written.
+  // A tap between the end of the write and the snapshot with the note must not add a second note. So the mark of a
+  // card stays until the notes hold its note, or until the write fails. A note can also leave before this page saw it,
+  // when another device removes or sends it. So the first live snapshot after the end of the write ends the mark too,
+  // with or without the note. A late read (get) does not: it can be older than the write. No timer.
+  var keepBusy = new Map();   // itemId -> { nid: the id of the note in flight, done: the write ended }
+  function keepSettle(live) { keepBusy.forEach(function (m, id) { if (notes.has(m.nid) || (live === true && m.done)) keepBusy.delete(id); }); }
+  function keepNote(id) {
+    var it = items.get(id);
+    if (!it || !db || keepBusy.has(id)) return;
+    if (!loaded.config) { showMsg("The board still loads. Tap again in a moment."); return; }
+    var had = keptNote(Array.from(notes.values()), id);
+    if (had) { removeNote(had.id); return; }
+    var nid = "n" + idStamp() + "-" + rid();
+    var mark = { nid: nid, done: false };
+    keepBusy.set(id, mark);
+    db.doc("notes/" + nid).set({ id: nid, text: keepText(it), item: id, created: nowStamp(), sent: false, batch: "", kept: true })
+      .then(function () { mark.done = true; showMsg(""); keepSettle(); }, function (e) { keepBusy.delete(id); showMsg("The note was not saved: " + errText(e)); })
+      .then(schedule);
+  }
 
   // Send: one batch. The page first writes the batch with a copy of every answer and note, and only
   // then marks them sent. A failure before the batch leaves everything unsent; a failure after it can
@@ -2164,9 +2424,11 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
   // writes a batch once, with set and a fresh id, and never again: a resend is a new batch.
   function sendGroup(s) {
     var bid = "b" + idStamp() + "-" + rid();
-    return db.doc("batches/" + bid).set(batchDoc(bid, nowStamp(), s)).then(function () {
+    var made = nowStamp();
+    return db.doc("batches/" + bid).set(batchDoc(bid, made, s)).then(function () {
+      wakeMine.set(bid, { shown: false, gone: false, seq: wakeSeq });
       // One mark per card of the answers and the controls together.
-      var byId = {};
+      var byId = Object.create(null);
       s.r.forEach(function (x) { byId[x.itemId] = { x: x, ans: true }; });
       s.c.forEach(function (x) { (byId[x.itemId] = byId[x.itemId] || { x: x }).ctl = true; });
       var marks = Object.keys(byId).map(function (id) {
@@ -2193,8 +2455,68 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
   function wakeAnchor() {
     return comments && typeof comments.anchorFor === "function" ? comments.anchorFor($("send")).catch(function () { return null; }) : Promise.resolve(null);
   }
+  // The state "answers saved, agent not woken", for the bar at the top.
+  // wakeMine: the batches this page wrote for which it knows of no wake comment, batch id -> { shown: a live snapshot
+  // of the batches held it, gone: a later live snapshot did not, seq: the value of wakeSeq when the write of the batch
+  // ended }. wakeDone: the ids of the batches of this page that a wake comment covered in this visit.
+  // wokeAt: the time of the last comment of this page. wakeBusy: the wake calls in flight. wakeLoaded: meta/wake was read.
+  // wakeShown: the last answer of wakeWaiting. A Send or a wake in flight keeps it, so the bar does not show before the
+  // first try of a new batch, and does not leave while a press on its button is on the way.
+  var wakeMine = new Map(), wakeDone = new Set(), wokeAt = "", wakeBusy = 0, wakeLoaded = false, wakeShown = false;
+  // A wake comment of another device, as this page sees it happen. wakeSeq counts the live snapshots of meta/wake whose
+  // last differs from the last of the live snapshot before. The first live snapshot is the state at the load and counts
+  // nothing. A last that cannot be read counts nothing, and so does a last that this page wrote (wakeOwn). A read with
+  // get does not count and is not compared: it can be older than a live snapshot.
+  var wakeSeq = 0, wakeLiveMs = null, wakeOwn = new Set();
+  function wakeSeen(last) {
+    var ms = stampMs(last);
+    if (wakeLiveMs !== null && ms !== -Infinity && ms !== wakeLiveMs && !wakeOwn.has(ms)) wakeSeq++;
+    wakeLiveMs = ms;
+  }
+  // The live snapshots of the batches mark which batches of this page they held (next: the ids of one snapshot).
+  // A read with get marks nothing: it can be older than a live snapshot.
+  function wakeBatches(next) { wakeMine.forEach(function (m, id) { if (next.has(id)) m.shown = true; else if (m.shown) m.gone = true; }); }
+  // True while a batch waits and no wake comment went out for it, in a wake mode with comments, on a page that can
+  // post comments. Two rules, and neither hides a batch of this page by a compare of two clocks.
+  // A batch that this page wrote waits until one of these happens: a comment goes out here. The page sees meta/wake.last
+  // change in a live snapshot after the write of the batch ended (wakeSeq). The agent handles the batch. A live snapshot
+  // of the batches held the batch and a later one does not. A meta/wake.last that the page already held when it wrote the
+  // batch ends nothing, however new its time is: the clock of the other device can run ahead. Such an end also ends the
+  // notice under Send and its Wake button, so nothing here asks for a second wake.
+  // Every other sent batch, such as one that the page finds after a reload, waits while its created time is not older
+  // than meta/wake.last. That rule compares the clocks of two devices. It shows the bar after a wake when the clock of the
+  // device that woke runs behind. It shows no bar when that clock runs ahead of the clock of the device that sent, or
+  // when the wake went out just before the batch. A tolerance does not help: the wake of a Send follows its batch by
+  // about a second, so a tolerance wide enough for a wrong clock shows the bar after every Send that woke the agent.
+  function wakeWaiting() {
+    if (!cfg.wake.comment || commentsOff || (comments && typeof comments.sendToClaude !== "function")) return (wakeShown = false);
+    if (sending || wakeBusy) return wakeShown;
+    var mine = false, covered = false, last = wakeDoc ? wakeDoc.last : "", rest = [];
+    wakeMine.forEach(function (m, id) {
+      var b = batches.get(id);
+      if (wakeSeq > m.seq) { covered = true; wakeDone.add(id); wakeMine.delete(id); }
+      else if (m.gone || (b && isHandled(b))) wakeMine.delete(id);
+      else mine = true;
+    });
+    if (covered && !mine) { wakeOutcome = ""; wakeLast = ""; wakeTries = 0; wakeRefusedAt = 0; clearTimeout(wakeTimer); }
+    batches.forEach(function (b, id) { if (!wakeDone.has(id)) rest.push(b); });
+    return (wakeShown = mine || !!(wakeLoaded && loaded.batches && loaded.config && wakeOwed(rest, cmpStamp(wokeAt, last) > 0 ? wokeAt : last)));
+  }
   // The wake comment; called only from a click handler (Send or Wake), with the promise of wakeAnchor. Resolves to an outcome of wakeNotice.
-  function wakeAgent(anchorP) {
+  // auto: the call is the automatic retry of a click. Every other call is a press, and allows one retry again.
+  function wakeAgent(anchorP, auto) {
+    wakeBusy++;
+    if (auto !== true) wakeRetried = false;
+    return wakePost(anchorP).then(function (o) {
+      wakeBusy--;
+      wakeRefusedAt = o === "gesture" ? clockMs() : 0;
+      if (o === "sent" || o === "sent_unsaved" || o === "sent_time_unsaved") { wokeAt = nowStamp(); wakeMine.forEach(function (m, id) { wakeDone.add(id); }); wakeMine.clear(); }
+      else if (o === "none") wakeMine.clear();
+      schedule();
+      return o;
+    });
+  }
+  function wakePost(anchorP) {
     if (!cfg.wake.comment) return Promise.resolve("none");
     // No comments object yet: "not_ready" while the capability has not resolved, "no_capability" once it resolved absent.
     if (!comments) return Promise.resolve(commentsOff ? "no_capability" : "not_ready");
@@ -2204,6 +2526,7 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
       var go = function (target) { return comments.sendToClaude(target).then(function (r) {
           // meta/wake keeps the thread, when it was made (updated), the wake mode and the time of the last wake sent (last): a missed wake can be read from it.
           var t = nowStamp(), same = wakeDoc && wakeDoc.thread === r.threadId;
+          wakeOwn.add(stampMs(t));
           return db.doc("meta/wake").set({ thread: r.threadId, updated: same && wakeDoc.updated ? wakeDoc.updated : t, mode: cfg.wake.mode, last: t }).then(function () { return "sent"; }, function () { return same ? "sent_time_unsaved" : "sent_unsaved"; });
         }); };
       var fresh = function () { return anchorP.then(function (an) { if (!an) throw { code: "unavailable" }; return go({ anchor: an, text: WAKE_TEXT }); }); };
@@ -2213,9 +2536,39 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
       return c === "claude_unavailable" ? "gesture" : c === "consent_required" || c === "forbidden" || c === "rate_limited" ? c : "unavailable";
     });
   }
+  // One automatic retry. The platform refuses a comment that follows the last key or click in the page too closely
+  // (the outcome "gesture"). The operator's next click inside the board is a new gesture, so the page tries the
+  // comment once more from that click. The rules: only after a "gesture" refusal in this visit, and only while the
+  // bar at the top shows. Not within WAKE_RETRY_MS of the refusal, and not within WAKE_RETRY_MS of the key or click
+  // before this click, because a comment that comes sooner is refused again. One retry for each press on Send or Wake,
+  // so a refused retry starts no chain. No timer: the comment leaves only inside a click. Send, Wake and a link are
+  // not used: Send and Wake wake on their own, and a link opens another tab. The click itself goes on untouched.
+  // WAKE_RETRY_MS: the platform states no number and the notice says "a few seconds". 8 s is well above that.
+  var WAKE_RETRY_MS = 8000, wakeRefusedAt = 0, wakeRetried = false;
+  // The last key or pointer press, and the quiet time before it (the wiring calls noteInput in the capture phase).
+  var inputAt = 0, inputGap = Infinity;
+  function noteInput() { var t = clockMs(); inputGap = inputAt ? t - inputAt : Infinity; inputAt = t; }
+  function wakeRetry(e) {
+    var now = clockMs(), t = e && e.target, anchorP;
+    // The press of this click was noted a moment ago: the quiet time is the one before it. A click with no press
+    // that the page saw counts from the last input.
+    var quiet = now - inputAt < 1000 ? inputGap : now - inputAt;
+    if (!e || e.isTrusted !== true || !wakeRefusedAt || wakeRetried || sending || wakeBusy || !wakeWaiting()) return false;
+    if (now - wakeRefusedAt < WAKE_RETRY_MS || quiet < WAKE_RETRY_MS) return false;
+    if (t && t.closest && t.closest("#send, #wake, #waketop, a[href]")) return false;
+    wakeRetried = true;
+    anchorP = wakeAnchor();
+    wakeAgent(anchorP, true).then(function (o) { if (o !== "gesture") setWakeOutcome(o, true); });
+    return true;
+  }
   // A plain notice clears after 30 s; a notice that shows the Wake button stays until the next press.
-  function setWakeOutcome(o) {
-    wakeOutcome = o; clearTimeout(wakeTimer);
+  // press: true only from the Wake button; wakeNotice then leaves out "Sent."
+  // wakeLast: the outcome for the bar at the top, which the 30 s timer does not clear. wakeTries: the refused presses since the Send.
+  var wakeLast = "", wakeTries = 0;
+  function setWakeOutcome(o, press) {
+    wakeOutcome = o; wakePress = press === true; clearTimeout(wakeTimer);
+    wakeLast = o;
+    wakeTries = press === true && o !== "sent" && o !== "sent_unsaved" && o !== "sent_time_unsaved" ? wakeTries + 1 : 0;
     if (o !== "gesture" && o !== "consent_required" && o !== "rate_limited" && o !== "not_ready" && o !== "not_ready_sent") wakeTimer = setTimeout(function () { wakeOutcome = ""; schedule(); }, 30000);
     schedule();
   }
@@ -2243,7 +2596,9 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
   }
 
   // ---- reads. Every document goes through coerce. For responses, the newer copy wins over a late
-  // get(), and a copy that this page wrote wins until a live snapshot confirms it.
+  // get(), and a copy that this page wrote wins until a live snapshot confirms it. For batches, a sent batch that
+  // the page holds stays when a get() lacks it: a late get() can be older than the batch, and only a live snapshot
+  // takes a sent batch away.
   var KIND = { cards: "cards", responses: "response", batches: "batch", notes: "note", guides: "guide" };
   function applySnap(map, snap, name, isGet) {
     var next = new Map();
@@ -2264,22 +2619,34 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
         if (newerDoc(got, mine) === mine) next.set(id, mine); else if (!isGet) lastDoc.delete(id);
       });
     }
+    if (name === "batches") {
+      if (isGet) map.forEach(function (held, id) { if (!next.has(id) && held.status === "sent") next.set(id, held); });
+      else wakeBatches(next);
+    }
     map.clear();
     next.forEach(function (v, k) { map.set(k, v); });
     loaded[name] = true;
     if (name === "cards") { items = cardsOf(map.get(SCHEMA.cardsDoc)); loaded.items = true; }
+    if (name === "notes") keepSettle(!isGet);
     schedule();
   }
   function applyMeta(d) { var x = d && d.exists ? d.data() : null; meta = isObj(x) ? x : null; schedule(); }
   function applyConfigDoc(d) { applyConfig(d && d.exists ? d.data() : null); loaded.config = true; if (noteWait) addNote(); schedule(); }
   function applyStatus(d) { var x = d && d.exists ? d.data() : null; agentStatus = isObj(x) ? coerce("status", x) : null; schedule(); }
+  // isGet: true for the answer of a get(). Every other call is a live snapshot.
+  function applyWake(d, isGet) {
+    var x = d && d.exists ? d.data() : null;
+    wakeDoc = isObj(x) ? coerce("wake", x) : null; wakeLoaded = true;
+    if (isGet !== true) wakeSeen(wakeDoc ? wakeDoc.last : "");
+    schedule();
+  }
   var COLS = [["cards", cardDocs], ["responses", resp], ["batches", batches], ["notes", notes], ["guides", guides]];
   function refresh() {
     if (!db) return;
     $("refresh").disabled = true;
     Promise.all(COLS.map(function (c) { return db.collection(c[0]).get().then(function (s) { applySnap(c[1], s, c[0], true); }); }))
-      .then(function () { return Promise.all([db.doc("meta/board").get(), db.doc("meta/config").get(), db.doc("meta/status").get()]); })
-      .then(function (d) { applyMeta(d[0]); applyConfigDoc(d[1]); applyStatus(d[2]); })
+      .then(function () { return Promise.all([db.doc("meta/board").get(), db.doc("meta/config").get(), db.doc("meta/status").get(), db.doc("meta/wake").get()]); })
+      .then(function (d) { applyMeta(d[0]); applyConfigDoc(d[1]); applyStatus(d[2]); applyWake(d[3], true); })
       .catch(function (e) { showMsg("Refresh failed: " + errText(e)); })
       .then(function () { $("refresh").disabled = false; });
   }
@@ -2296,14 +2663,17 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
     db.doc("meta/board").onSnapshot(applyMeta, function () {});
     db.doc("meta/config").onSnapshot(applyConfigDoc, function () { applyConfigDoc(null); });
     db.doc("meta/status").onSnapshot(applyStatus, function () {});
-    db.doc("meta/wake").onSnapshot(function (d) { var x = d && d.exists ? d.data() : null; wakeDoc = isObj(x) ? coerce("wake", x) : null; }, function () {});
+    db.doc("meta/wake").onSnapshot(applyWake, function () {});
   }
 
   // ---- wiring
   $("send").addEventListener("click", send);
-  $("wake").addEventListener("click", function () { var anchorP = wakeAnchor(); wakeAgent(anchorP).then(setWakeOutcome); });
+  $("wake").addEventListener("click", function () { var anchorP = wakeAnchor(); wakeAgent(anchorP).then(function (o) { setWakeOutcome(o, true); }); });
+  $("waketop").addEventListener("click", function () { var anchorP = wakeAnchor(); wakeAgent(anchorP).then(function (o) { setWakeOutcome(o, true); }); });
   $("refresh").addEventListener("click", refresh);
+  $("needbox").addEventListener("click", goToNeed);
   $("addnote").addEventListener("click", addNote);
+  $("launchdev").addEventListener("change", function () { launchOn = $("launchdev").checked; saveLaunch(); render(); });
   // Copy button of a preformatted block. If the clipboard is closed, select the text instead.
   document.addEventListener("click", function (e) {
     var b = e.target && e.target.closest ? e.target.closest("button.copy") : null;
@@ -2313,6 +2683,10 @@ button.undo { flex: none; min-height: 44px; min-width: 88px; padding: 6px 16px; 
   // The last input kind, for the focus rules of Undo (byKey).
   document.addEventListener("keydown", function () { keyNav = true; }, true);
   document.addEventListener("pointerdown", function () { keyNav = false; }, true);
+  // The retry of a refused wake comment: the time of the last input, and the click that can carry the retry.
+  document.addEventListener("keydown", noteInput, true);
+  document.addEventListener("pointerdown", noteInput, true);
+  document.addEventListener("click", wakeRetry, true);
   // A resize or rotation moves a wrapped Undo: place every shown Undo again.
   window.addEventListener("resize", function () { cards.forEach(function (c) { if (c.undoBtn && !c.undoBtn.hidden) placeUndo(c); }); });
   document.addEventListener("visibilitychange", function () { if (!document.hidden) refresh(); });

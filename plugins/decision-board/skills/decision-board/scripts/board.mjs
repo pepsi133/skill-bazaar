@@ -27,7 +27,9 @@ const USAGE = `Usage: node ${SELF} <command> ... [--state <file>]
   page                                      write .board/board.html from the asset, titled "<config title> [DB]"; refuses a missing or generic title
   confirm                                   the array printed last was passed to the database: clear every write that waits for it
   check [--url <link>] [--confirmed]                      merge the config layers, check them and the state; print the meta/config write when it changed; --url stores the artifact link for watch
-  sync <file> [--source <s>] [<file> [--source <s>]]... [--allow-close]   add and change cards; a --source closes that source's cards its file no longer holds
+  sync <file> [--source <s>] [<file> [--source <s>]]... [--allow-close]   add and change cards; a --source closes that source's cards its file no longer holds; a source marked failed closes none without --allow-close
+  sync --events [--ack <stamp>]             print the events of each source that are not acknowledged, sync by sync: baseline, new, changed, resolved, returned, and in the last line a stamp; writes nothing. --ack <stamp> removes the events that the printing with that stamp held; later ones stay
+  failed [<source>... [--reason <text>] | --clear <source>...]   mark sources whose fetch failed, so the board names them; a sync with that --source or --clear removes the mark; no argument lists the marks
   comment --anchor '<anchor>' --note -      one comment that the operator sent to Claude on a card, its text on the standard input; prints one line, writes nothing to the database
   close <id>... [--result <text>]           close cards; --result stores one text on each of them
   read --dump <dir> [--all] --dumped        the batches that wait (dump: batches with status "sent"); --dumped: the dump calls succeeded; --all also prints handled ones
@@ -83,12 +85,13 @@ class Stop extends Error {}
 function fail(lines) { throw new Stop([].concat(lines).join("\n")); }
 
 // ---- arguments: positionals, and flags that take every value up to the next flag. sync reads the raw order.
-const SWITCHES = ["archive", "delete", "allow-close", "all", "dumped", "idle", "restart", "confirmed"];
+const SWITCHES = ["archive", "delete", "allow-close", "all", "dumped", "idle", "restart", "confirmed", "events"];
 // The flags each command takes. A new command adds its line here.
 export const FLAGS = {
   check: ["state", "url", "confirmed"],
-  sync: ["state", "source", "allow-close", "confirmed"],
+  sync: ["state", "source", "allow-close", "confirmed", "events", "ack"],
   close: ["state", "result", "confirmed"],
+  failed: ["state", "reason", "clear", "confirmed"],
   read: ["state", "dump", "all", "dumped"],
   comment: ["state", "anchor", "note"],
   waiting: ["dump", "count", "watcher"],
@@ -141,8 +144,8 @@ function ownCopy(o, keepUnsafe) {
   return out;
 }
 // An id that the script prints as a word of a command line: the page's idRe, and not a leading - (a flag) or ~ (the
-// shell expands it).
-const plainId = (s) => typeof s === "string" && S.idRe.test(s) && !/^[-~]/.test(s);
+// shell expands it). A reserved name (UNSAFE) is no id: the script and the page keep objects keyed by a card id.
+const plainId = (s) => typeof s === "string" && S.idRe.test(s) && !/^[-~]/.test(s) && !UNSAFE.has(s);
 // A config id (a tag, a priority) in a printed line: as it is when plain, else JSON-quoted.
 const idText = (s) => (plainId(s) ? s : q(s));
 // A path in an error line: as it is, or JSON-quoted when it holds a space, a quote, a backslash, $, a backtick,
@@ -528,7 +531,7 @@ class Run {
     if (op === "delete") delete this.st.next[key]; else this.st.next[key] = v === undefined ? 1 : v + 1;
   }
   // The cards document: the cards that a purge did not take off the board, and the time of the last sync.
-  cardsDoc() { const gone = new Set(this.st.purge || []); return { cards: this.st.cards.filter((c) => !gone.has(c.id)), refreshed: this.st.refreshed || "" }; }
+  cardsDoc() { const gone = new Set(this.st.purge || []); return withFailed(this.st, { cards: this.st.cards.filter((c) => !gone.has(c.id)), refreshed: this.st.refreshed || "" }); }
   // group: the pending key whose lines the cards write goes under (an ack's batch), else its own.
   putCards(group) { this.pinned("set", "cards", CARDS, this.cardsDoc(), undefined, undefined, group); }
   // push batches/<id>: the cards built now, pinned like push cards: with the pin of the last cards write this state
@@ -687,10 +690,18 @@ function printWrites(list, log, ctx) {
 const cell = (s) => String(s).replace(/\s*\n\s*/g, " ").replace(/\|/g, "\\|");
 
 // ---- cards
-const CONTENT = ["title", "summary", "evidence", "draft", "draft_label", "options", "recommendation", "kind", "links"];
+const CONTENT = ["title", "summary", "evidence", "draft", "draft_label", "options", "recommendation", "kind", "links", "launch"];
 const MANAGED = ["rev", "created", "updated", "result", "result_at"];
-// The fields that the answer depends on. A change of one of them raises rev; other changes keep it.
-const contentKey = (x) => { const c = P.coerce("item", x); return JSON.stringify(CONTENT.map((k) => (c[k] === undefined ? null : c[k]))); };
+// The fields that the answer depends on. A change of one of them raises rev; other changes keep it. The texts that
+// the operator reads as running text (LINES) compare by their lines: CRLF is LF, white space at the end of a line
+// does not count, and none at the two ends of the field. Nothing inside a line is taken away, and the white space
+// that starts a line stays: an indent in a code fence is content. So a row that renders again with a trailing space
+// or newline is the same question: rev, a stored result and a closed card stay, and it is no changed item of its
+// source. The posted text is stored all the same. Every other field compares exactly: the page ticks a choice only
+// on the identical option text, and the operator copies a draft byte for byte.
+const LINES = ["title", "summary", "evidence"];
+const byLines = (s) => s.replace(/\r\n/g, "\n").split("\n").map((l) => l.trimEnd()).join("\n").trim();
+const contentKey = (x) => { const c = P.coerce("item", x); return JSON.stringify(CONTENT.map((k) => (c[k] === undefined ? null : LINES.includes(k) && typeof c[k] === "string" ? byLines(c[k]) : c[k]))); };
 function parseCardFile(file) {
   let text, v;
   try { text = fs.readFileSync(file, "utf8"); } catch (e) { fail("cannot read " + file); }
@@ -705,6 +716,7 @@ function cardProblems(c, name, ids, qk) {
   MANAGED.forEach((k) => delete body[k]);
   out.push(...P.problems("item", body, qk));
   if (typeof c.id !== "string" || !S.idRe.test(c.id)) out.push("id: use 1 to 100 of A-Z a-z 0-9 _ - . ~ : @ +");
+  else if (UNSAFE.has(c.id)) out.push("id: not __proto__, constructor or prototype");
   else if (!plainId(c.id)) out.push("id: must not start with - or ~");
   else if (ids.has(c.id)) out.push("id: twice in these files");
   if (typeof c.title !== "string" || !c.title.trim()) out.push("title: missing");
@@ -720,7 +732,7 @@ function cardProblems(c, name, ids, qk) {
   if (typeof c.recommendation === "string" && c.recommendation && !P.optionsOf(P.coerce("item", c)).includes(c.recommendation)) out.push("recommendation: not one of the options");
   if (typeof c.draft === "string" && !c.draft.trim()) out.push("draft: only spaces; leave it out");
   if (c.draft_label !== undefined && (typeof c.draft !== "string" || !c.draft.trim())) out.push("draft_label: needs a draft");
-  out.push(...linkProblems(c.links), ...tagProblems(c.tags));
+  out.push(...linkProblems(c.links), ...launchProblems(c.launch), ...tagProblems(c.tags));
   if (c.first_asked === undefined) { if (P.needsAsked(c)) out.push('first_asked: required on an open card whose kind is not info: {"date": "YYYY-MM-DD", "who": "..."}'); }
   else if (P.isObj(c.first_asked)) {
     const fa = c.first_asked, tomorrow = P.addDays(P.dayIn(nowMs(), P.cfg.tz), 1);
@@ -730,6 +742,19 @@ function cardProblems(c, name, ids, qk) {
   }
   if (c.due !== undefined && !P.realDate(c.due)) out.push("due: not a real calendar date written YYYY-MM-DD");
   return out.map((p) => name + ": " + p);
+}
+// A card carries up to max.launch launch keys, each valid by the rule of the page (P.launchProblem). They are optional.
+function launchProblems(launch) {
+  if (!Array.isArray(launch)) return [];
+  const out = launch.length > S.max.launch ? ["launch: more than " + S.max.launch] : [];
+  launch.forEach((l, i) => {
+    if (!P.isObj(l)) return;
+    if (P.launchProblem(l)) out.push(`launch[${i}].${P.launchProblem(l)}`);
+    // The page cleans a label; sync refuses one that the page would change, so the card shows what the file says.
+    if (typeof l.label === "string" && P.launchLabel(l.label) !== l.label) out.push(`launch[${i}].label: at most ${S.max.line} characters on one line, no space at an end, no hidden or direction character`);
+    else if (typeof l.label === "string" && !P.launchProblem(l) && P.launchMimic(l.label, l.action + "/" + l.name)) out.push(`launch[${i}].label: reads like the action/name of another key`);
+  });
+  return out;
 }
 // A card carries up to max.links links, each valid by the rules of the page (P.linkProblem). Links are optional.
 function linkProblems(links) {
@@ -862,7 +887,7 @@ export function checkHits(c, checks, slow) {
 function syncFiles(raw) {
   const files = [];
   for (let i = 1; i < raw.length; i++) {
-    if (raw[i] === "--source") { if (!files.length || files[files.length - 1].source !== undefined) fail("sync: --source follows the card file it belongs to"); files[files.length - 1].source = lower(raw[++i]); }
+    if (raw[i] === "--source") { if (!files.length || files[files.length - 1].source !== undefined) fail("sync: --source follows the card file it belongs to"); const s = lower(raw[++i]); if (!FAILED_SOURCE_RE.test(s)) fail(`sync: --source ${q(s)}: ${SOURCE_RULE}`); if (UNSAFE.has(s)) fail(`sync: --source ${q(s)}: ${SOURCE_RESERVED}`); files[files.length - 1].source = s; }
     else if (raw[i].startsWith("--")) { if (!SWITCHES.includes(raw[i].slice(2))) i++; }
     else files.push({ file: raw[i], source: undefined });
   }
@@ -872,6 +897,8 @@ function syncFiles(raw) {
 // A card of a card file in a problem line: its id (quoted when it is not an id), else its place in the files.
 const cardName = (c, i) => (c && typeof c.id === "string" && c.id ? qid(c.id) : "#" + (i + 1));
 function cmdSync(a, log) {
+  if (a.events) return printEvents(a, log);
+  if (a.ack) fail("sync: --ack goes with --events: sync --events --ack <stamp>");
   const r = new Run(a), files = syncFiles(a.raw), ids = new Set(), errs = [], cards = [], allow = !!a["allow-close"];
   r.needConfig(); r.needConfirmed();
   // An id that a purge took off the board is retired for good (st.retired, and st.purge until adopt): an answer given
@@ -899,6 +926,7 @@ function cmdSync(a, log) {
       if (!f.source && P.isObj(c) && c.source_key !== undefined) errs.push(`${typeof c.id === "string" && c.id ? qid(c.id) : "?"}: source_key: set only by board-refresh map; sync that file with --source`);
       cards.push({ c, f });
     });
+    failedGuard(r, f, list);
   }
   cards.forEach(({ c }, i) => { if (P.isObj(c) && (has(c, "result") || has(c, "result_at"))) errs.push(`${cardName(c, i)}: result: set only by ack --result`); errs.push(...cardProblems(c, cardName(c, i), ids)); if (c && typeof c.id === "string") ids.add(c.id); });
   const ck = compileChecks(r.config.checks === undefined ? [] : r.config.checks);
@@ -914,23 +942,30 @@ function cmdSync(a, log) {
   if (hit) errs.push("a check line that does not say took too long is a rule of the operator's config: change the card, never the check");
   // A check that ran out of time says nothing about the card: the check itself needs the change.
   if (slowHit) errs.push("a took too long line is a check too slow to run: ask the operator to change that check in the config; leave the card as it is");
-  // A source may lose at most half of its open cards in one run, unless --allow-close.
+  // A source may lose at most half of its open cards in one run, unless --allow-close. A source that is marked
+  // failed may lose none: the first file after a failure can be partial, and this sync would clear the mark.
   for (const s of new Set(files.map((f) => f.source).filter(Boolean))) {
     const open = r.st.cards.filter((c) => lower(c.source) === s && c.status !== "closed"), gone = open.filter((c) => !ids.has(c.id));
-    if (!allow && gone.length * 2 > open.length) errs.push(`sync: --source ${s} would close ${gone.length} of ${open.length} open cards (${gone.map((c) => c.id).join(", ")}). If the fetch held every row, rerun with --allow-close; else fetch again`);
+    const mark = failedOf(r.st).find((y) => y.source === s);
+    if (!allow && mark && gone.length) errs.push(`sync: --source ${s} is marked failed since ${shown(mark.since)}, and this file would close ${gone.length} of ${open.length} open cards (${gone.map((c) => c.id).join(", ")}). The first read after a failure can be partial. If the fetch held every row, rerun with --allow-close; else fetch again`);
+    else if (!allow && gone.length * 2 > open.length) errs.push(`sync: --source ${s} would close ${gone.length} of ${open.length} open cards (${gone.map((c) => c.id).join(", ")}). If the fetch held every row, rerun with --allow-close; else fetch again`);
   }
   if (errs.length) fail(errs);
   const t = now(), n = { new: 0, rev: 0, changed: 0, same: 0 }, closed = [], reopened = [], held = new Set(r.st.held || []);
   const noLink = [];
   const warn = [];
   const defPri = P.cfg.priorities[Math.min(1, P.cfg.priorities.length - 1)].id;
-  const ctl = Object.assign({}, r.st.ctl_closed || {});
+  // ctl is keyed by card id, so it has no prototype: an id such as constructor reads as absent.
+  const ctl = Object.assign(Object.create(null), r.st.ctl_closed || {});
   // A card in its source's file again is no longer one that its source closed: an undo of its control reopens it.
   const srcBack = new Set(cards.filter(({ c, f }) => f.source && P.isObj(c)).map(({ c }) => c.id));
   if (r.st.src_closed) r.st.src_closed = r.st.src_closed.filter((id) => !srcBack.has(id));
   let dropped = [];
+  const sources = new Set(files.map((f) => f.source).filter(Boolean)), closedOf = Object.create(null), ev = startEvents(r, sources);
   for (const { c, f } of cards) {
     const ex = r.card(c.id), old = ex ? plain(P.coerce("item", ex)) : null, doc = { id: c.id };
+    const e = f.source ? ownVal(ev, f.source) : undefined;
+    if (e && e.baseline !== undefined) e.baseline++;
     for (const k of Object.keys(S.item)) if (k !== "id" && !MANAGED.includes(k) && c[k] !== undefined) doc[k] = c[k];
     // A card file without input keeps the stored marker (a row that lacks the field must not erase it).
     if (doc.input === undefined && ex && typeof ex.input === "string") doc.input = ex.input;
@@ -961,10 +996,20 @@ function cmdSync(a, log) {
     doc.updated = t;
     if (ex) r.st.cards[r.st.cards.indexOf(ex)] = doc; else r.st.cards.push(doc);
     if (!old) n.new++; else if (content || back) n.rev++; else n.changed++;
+    // The events of a source name only a card that is open after the sync. Changed: a new input marker, when the
+    // row and the stored card both carry one; else a content change, which is what raises rev. Returned: a closed
+    // card that this sync opens again, the reopened of the summary line. It is named as returned only.
+    if (e && e.baseline === undefined && doc.status === "open") {
+      const marked = typeof c.input === "string" && c.input !== "" && !!ex && typeof ex.input === "string" && ex.input !== "";
+      if (!old) e.new.push(c.id); else if (old.status === "closed") e.returned.push(c.id); else if (marked ? c.input !== ex.input : content) e.changed.push(c.id);
+    }
   }
-  const sources = new Set(files.map((f) => f.source).filter(Boolean));
   for (const c of r.st.cards) {
-    if (sources.has(lower(c.source)) && !ids.has(c.id) && c.status !== "closed") { c.status = "closed"; c.updated = t; closed.push(c.id); }
+    if (sources.has(lower(c.source)) && !ids.has(c.id) && c.status !== "closed") {
+      c.status = "closed"; c.updated = t; closed.push(c.id); closedOf[lower(c.source)] = (closedOf[lower(c.source)] || 0) + 1;
+      // Resolved: only a card that this sync closes, so every guard above has passed.
+      const e = ownVal(ev, lower(c.source)); if (e && e.baseline === undefined) e.resolved.push(c.id);
+    }
     // A card a control holds closed whose row its source no longer has: an undo must not reopen it.
     if (sources.has(lower(c.source)) && !ids.has(c.id) && ctl[c.id] && !(r.st.src_closed || []).includes(c.id)) r.st.src_closed = (r.st.src_closed || []).concat(c.id);
   }
@@ -975,10 +1020,182 @@ function cmdSync(a, log) {
   if (noLink.length && P.cfg.link_hosts.length) log(`note: no link: ${noLink.length} cards`);
   warn.slice(0, 3).forEach((l) => log(l));
   if (warn.length > 3) log(`warning: and ${warn.length - 3} more drafts that start with a label`);
+  const cleared = clearFailed(r, sources, closedOf, log);
+  keepEvents(r, ev, t, log);
   if (n.new + n.rev + n.changed + closed.length) { r.st.refreshed = t; r.putCards(); }
+  else if (cleared) r.putCards();
   r.st.held = Array.from(held);
   r.st.ctl_closed = ctl;
   r.ackNotes(log);
+  r.finish(log);
+}
+// ---- failed sources. The state key "failed" lists the sources whose last fetch failed, as [{source, since,
+// reason}]. cards/main carries the list as "failed", and leaves the key out when the list is empty, so a board
+// that never marks a source keeps its document unchanged. Only the commands below change the list.
+// sync --source takes the same names, so every source that can be synced can be marked.
+// A reserved name (UNSAFE) is no source: the script keeps counts and events in objects keyed by the source name.
+const FAILED_SOURCE_RE = /^[a-z0-9_\-.~@+]{1,40}$/, SOURCE_RULE = "a source is 1 to 40 of a-z 0-9 _ - . ~ @ +";
+const SOURCE_RESERVED = "a source is not __proto__, constructor or prototype", sourceOk = (s) => FAILED_SOURCE_RE.test(s) && !UNSAFE.has(s);
+// The marks as lines, for failed with no argument and for check.
+const failedLines = (r) => failedOf(r.st).map((x) => `failed: ${x.source} since ${shown(x.since)}${x.reason ? "  " + q(x.reason) : ""}  ${openOf(r, x.source)} open cards kept`);
+const failedOf = (st) => (Array.isArray(st.failed) ? st.failed : []).filter((x) => isPlain(x) && typeof x.source === "string" && sourceOk(x.source) && typeof x.since === "string" && S.stampRe.test(x.since))
+  .map((x) => ({ source: x.source, since: x.since, reason: typeof x.reason === "string" ? x.reason : "" }));
+function withFailed(st, doc) { const f = failedOf(st); return f.length ? Object.assign(doc, { failed: f }) : doc; }
+function setFailed(r, list) { if (list.length) r.st.failed = list; else delete r.st.failed; }
+// Whether the dumped cards/main d holds this state's list of failed sources.
+const holdsFailed = (r, d) => stable(Array.isArray(d.data.failed) ? d.data.failed : []) === stable(failedOf(r.st));
+const openOf = (r, s) => r.st.cards.filter((c) => lower(c.source) === s && c.status !== "closed").length;
+// sync: a file without an open card for a source that is marked failed is refused, also with --allow-close.
+function failedGuard(r, f, list) {
+  const x = f.source && failedOf(r.st).find((y) => y.source === f.source);
+  if (x && !list.some((c) => P.isObj(c) && c.status !== "closed")) fail(`${f.file}: no open cards, and the source ${x.source} is marked failed since ${shown(x.since)}. A failed source is never synced as empty. Fetch it again; if it really holds no open item now, run node ${SELF} failed --clear ${x.source}${stateArg(r.a)} first, then sync with --allow-close`);
+}
+// sync: a source that synced is read again: its mark goes. The line counts the cards of each such source that this
+// sync closed (closedOf). Returns true when a mark went.
+function clearFailed(r, sources, closedOf, log) {
+  const list = failedOf(r.st), gone = list.filter((x) => sources.has(x.source));
+  if (!gone.length) return false;
+  setFailed(r, list.filter((x) => !sources.has(x.source)));
+  log(`sync: read again, the failed mark is cleared: ${gone.map((x) => `${x.source} (${closedOf[x.source] || 0} cards closed)`).join(", ")}`);
+  return true;
+}
+// ---- source events. The state key "events" holds, for each source that synced with --source, a list: one entry
+// for each sync that had events, oldest first. An entry is {at, baseline: <rows>} for a first sync, else {at} and the
+// lists new, changed, resolved and returned that are not empty. Only sync --events --ack <stamp> removes an entry, so
+// the events of a sync whose output was lost stay. A list holds at most EVENT_SYNCS entries: an older one merges into
+// the oldest kept entry, which counts the syncs it holds in "merged" and can then carry a baseline and lists.
+// A source has a baseline when the key holds a list for it, also an empty one, or when the state holds a card of
+// it: so a state without the key, and a state that adopt cards rebuilt, report from the cards they hold. A
+// source with neither is new to the board: its first sync names no item. Only sync adds an entry, and only after
+// every guard passed. A state with one object for each source reads as one entry with no time.
+const EVENT_KINDS = ["new", "changed", "resolved", "returned"], EVENT_CAP = 20, EVENT_SYNCS = 10;
+const hasEvents = (e) => e.baseline !== undefined || EVENT_KINDS.some((k) => e[k] && e[k].length);
+function eventEntry(e) {
+  const x = {};
+  if (!isPlain(e)) return x;
+  if (typeof e.at === "string" && S.stampRe.test(e.at)) x.at = e.at;
+  if (Number.isInteger(e.merged) && e.merged > 1) x.merged = e.merged;
+  if (Number.isInteger(e.baseline) && e.baseline >= 0) x.baseline = e.baseline;
+  // An id is printed in a line: only an id of a card stays.
+  for (const k of EVENT_KINDS) { const l = Array.isArray(e[k]) ? e[k].filter((id) => typeof id === "string" && S.idRe.test(id)) : []; if (l.length) x[k] = l; }
+  return x;
+}
+function eventsOf(st) {
+  const out = {};
+  for (const [s, v] of Object.entries(isPlain(st.events) ? st.events : {})) {
+    if (!sourceOk(s) || !(Array.isArray(v) || isPlain(v))) continue;
+    out[s] = (Array.isArray(v) ? v : [v]).map(eventEntry).filter(hasEvents);
+  }
+  return out;
+}
+// Two entries as one, a the older: every id of both, the time of the newer, and the count of the syncs inside.
+function mergeEvents(a, b) {
+  const x = { merged: (a.merged || 1) + (b.merged || 1) };
+  if (b.at !== undefined) x.at = b.at;
+  const base = a.baseline !== undefined ? a.baseline : b.baseline;
+  if (base !== undefined) x.baseline = base;
+  for (const k of EVENT_KINDS) { const l = Array.from(new Set((a[k] || []).concat(b[k] || []))); if (l.length) x[k] = l; }
+  return x;
+}
+// sync: the entry of each --source of this run, before any card changes.
+function startEvents(r, sources) {
+  const stored = eventsOf(r.st), ev = {};
+  for (const s of sources) if (!UNSAFE.has(s)) ev[s] = ownVal(stored, s) || r.st.cards.some((c) => lower(c.source) === s) ? { new: [], changed: [], resolved: [], returned: [] } : { baseline: 0 };
+  return ev;
+}
+// A count with its word: 1 sync, 2 syncs.
+const counted = (k, w) => `${k} ${w}${k === 1 ? "" : "s"}`;
+function eventLines(s, e, cap) {
+  return (e.baseline !== undefined ? [`events: ${s} baseline, ${counted(e.baseline, "item")} recorded, none reported as new`] : [])
+    .concat(EVENT_KINDS.filter((k) => e[k]).map((k) => `events: ${s} ${k} ${e[k].length}: ${e[k].slice(0, cap).join(", ")}${e[k].length > cap ? `, +${e[k].length - cap} more` : ""}`));
+}
+// sync: the events of this run go out after the summary, and join the stored ones of the same source as one entry
+// with the time t. A run with no event adds no entry: its source is then known by a list, which can be empty.
+function keepEvents(r, ev, t, log) {
+  if (!Object.keys(ev).length) return;
+  const all = eventsOf(r.st);
+  let cut = false;
+  for (const [s, e] of Object.entries(ev)) {
+    for (const k of EVENT_KINDS) if (e[k] && !e[k].length) delete e[k]; else if (e[k] && e[k].length > EVENT_CAP) cut = true;
+    const list = ownVal(all, s) || [], before = list.length;
+    if (hasEvents(e)) list.push(Object.assign({ at: t }, e));
+    while (list.length > EVENT_SYNCS) list.splice(0, 2, mergeEvents(list[0], list[1]));
+    all[s] = list;
+    eventLines(s, e, EVENT_CAP).forEach((l) => log(l));
+    // The entries of earlier syncs that nobody acknowledged: this output is not all that waits.
+    if (hasEvents(e) && before) log(`events: ${counted(before, "earlier sync")} of ${s} wait${before === 1 ? "s" : ""}, see sync --events`);
+  }
+  r.st.events = all;
+  if (cut) log(`events: every id: node ${SELF} sync --events${stateArg(r.a)}`);
+}
+// The stamp of a printing: a token for every entry that sync --events printed, over all sources. The entries up to
+// a time (limit, in ms) make one text, and the stamp is a hash of it. An entry with no time, or with one that is no real time, is older than every time.
+const eventMs = (e) => { const t = e.at === undefined ? NaN : Date.parse(e.at); return Number.isNaN(t) ? -Infinity : t; };
+function eventStamp(ev, limit) {
+  const held = Object.keys(ev).sort().map((s) => [s, ev[s].filter((e) => eventMs(e) <= limit)]).filter((x) => x[1].length);
+  return held.length ? createHash("sha256").update(JSON.stringify(held)).digest("hex").slice(0, 12) : "";
+}
+const STAMP_RE = /^[0-9a-f]{12}$/;
+// sync --events: the stored events, every id, each entry after a line with the time of its sync, then the stamp of
+// this printing. It writes nothing. With --ack <stamp> it prints no event and removes the entries that the printing
+// with that stamp held: the one step that removes an event. An entry that a later sync added is not in that
+// printing, so it stays. The stamp names the entries up to a time. It matches only while the stored entries up to
+// that time are the printed ones, so after a sync in the same second, or a merge at the cap, it removes nothing.
+function printEvents(a, log) {
+  if (a._.length > 1 || has(a, "source") || a["allow-close"] || a.confirmed) fail("sync: --events takes no file, and no other flag than --ack. It prints the events that are not acknowledged");
+  const r = new Run(a), ev = eventsOf(r.st), names = Object.keys(ev).sort(), again = `node ${SELF} sync --events${stateArg(a)}`;
+  if (!has(a, "ack")) {
+    const lines = [], stamp = eventStamp(ev, Infinity);
+    for (const s of names) {
+      if (!ev[s].length) lines.push(`events: ${s} none`);
+      for (const e of ev[s]) lines.push(`events: ${s} sync ${e.at ? "of " + shown(e.at) : "at a time that is not recorded"}${e.merged ? `, with ${counted(e.merged - 1, "earlier sync")} merged into it` : ""}`, ...eventLines(s, e, Infinity));
+    }
+    if (stamp) lines.push(`events: stamp ${stamp} covers every line above. After you handled them: node ${SELF} sync --events --ack ${stamp}${stateArg(a)}`);
+    return log(lines.length ? lines.join("\n") : "events: no source has a baseline");
+  }
+  if (a.ack.length !== 1 || !STAMP_RE.test(a.ack[0])) fail(`sync: --ack takes the stamp of the printing that you handled. ${again} prints the events, and its last line names the stamp`);
+  const stamp = a.ack[0], all = names.flatMap((s) => ev[s]);
+  if (!all.length) return log("events: nothing to acknowledge");
+  // The newest time first: the usual acknowledge follows its printing with no sync between them.
+  const limit = Array.from(new Set(all.map(eventMs))).sort((x, y) => y - x).find((t) => eventStamp(ev, t) === stamp);
+  if (limit === undefined) fail(`sync: --ack ${stamp}: no printing of the stored events has this stamp. A sync added events in the same second, the list changed, or the stamp is old. Nothing is cleared. Print the events again: ${again}`);
+  const gone = names.filter((s) => ev[s].some((e) => eventMs(e) <= limit)), syncs = all.filter((e) => eventMs(e) <= limit).length, left = all.length - syncs;
+  r.st.events = Object.fromEntries(names.map((s) => [s, ev[s].filter((e) => eventMs(e) > limit)]));
+  log(`events: acknowledged, ${counted(syncs, "sync")} of ${counted(gone.length, "source")}. ${left ? `${counted(left, "later sync")} stay${left === 1 ? "s" : ""}, see sync --events` : "The list is empty now"}`);
+  r.finish(() => {});
+}
+function cmdFailed(a, log) {
+  const r = new Run(a), clear = has(a, "clear"), names = Array.from(new Set((clear ? a.clear : a._.slice(1)).map(lower)));
+  let list = failedOf(r.st), changed = false;
+  if (clear && (a._.length > 1 || has(a, "reason"))) fail("failed: --clear takes source names only: failed --clear <source>...");
+  if (!clear && has(a, "reason") && !names.length) fail("failed: name the source before --reason");
+  if (clear && !names.length) fail("failed: --clear <source>...");
+  if (!names.length) {
+    log(list.length ? failedLines(r).join("\n") : "failed: no source is marked");
+    return r.finish(() => {});
+  }
+  const bad = names.filter((s) => !FAILED_SOURCE_RE.test(s));
+  if (bad.length) fail(`failed: ${bad.map(q).join(", ")}: ${SOURCE_RULE}, the word given to sync --source`);
+  const reserved = names.filter((s) => UNSAFE.has(s));
+  if (reserved.length) fail(`failed: ${reserved.map(q).join(", ")}: ${SOURCE_RESERVED}`);
+  r.needConfig(); r.needConfirmed();
+  const t = now(), reason = has(a, "reason") ? cleanText(words(a, "reason"), S.max.result) : "";
+  for (const s of names) {
+    const ex = list.find((x) => x.source === s);
+    if (clear) {
+      if (ex) { list = list.filter((x) => x !== ex); changed = true; log(`failed: ${s} cleared`); } else log(`failed: ${s} was not marked`);
+    } else if (ex) {
+      // A source that fails again keeps the time of its first failure. A new reason replaces the old one.
+      if (has(a, "reason") && ex.reason !== reason) { ex.reason = reason; changed = true; }
+      log(`failed: ${s} since ${shown(ex.since)} (marked before), ${openOf(r, s)} open cards kept`);
+    } else {
+      list.push({ source: s, since: t, reason }); changed = true;
+      log(`failed: ${s} since ${shown(t)}, ${openOf(r, s)} open cards kept. Leave ${s} out of sync until its fetch works`);
+    }
+  }
+  if (list.length > S.max.list) fail(`failed: more than ${S.max.list} sources marked. Nothing changed`);
+  setFailed(r, list);
+  if (changed) r.putCards();
   r.finish(log);
 }
 function cmdClose(a, log) {
@@ -1180,6 +1397,7 @@ function cmdRead(a, log) {
   const stand = standingRe(r.config ? r.config.standing : undefined);
   r.logHandled(dump, log);
   { const sl = snoozedLine(r); if (sl) log(sl); }
+  { const fn = failedOf(r.st).length; if (fn) log(`failed sources: ${fn} (see check)`); }
   if (!list.length) log(a.all ? "no batches in the dump" : "no batches waiting");
   // A control that a later waiting batch of this list sets again for the same card is superseded.
   const later = new Set(), sup = new Set();
@@ -1294,7 +1512,7 @@ function cmdAck(a, log) {
   if (first) fail(`ack: ack ${qid(first.id)} first: it holds controls for the same cards. Nothing written`);
   // The placement of each card: closed for a control (ctl_closed holds why), or reopened when the control that
   // closed it is undone. A card the agent closed itself never enters ctl_closed.
-  const toClose = new Set(), toOpen = new Set(), ctl = Object.assign({}, r.st.ctl_closed || {}), ownClosed = new Set(r.st.held || []);
+  const toClose = new Set(), toOpen = new Set(), ctl = Object.assign(Object.create(null), r.st.ctl_closed || {}), ownClosed = new Set(r.st.held || []);
   // src: the cards whose control arrived after their source had closed them; an undo leaves those closed (unheld).
   const src = new Set(r.st.src_closed || []), unheld = [];
   // The value of one place key: the changed value, else the kept one; undefined when absent or flagged.
@@ -1530,7 +1748,7 @@ function holds(d, w) {
 }
 const byId = (l) => stable((Array.isArray(l) ? l : []).slice().sort((x, y) => (String(x.id) < String(y.id) ? -1 : 1)));
 // Whether the dumped cards/main d holds this state's cards.
-const holdsCards = (r, d) => !!d && byId(d.data.cards) === byId(r.cardsDoc().cards);
+const holdsCards = (r, d) => !!d && byId(d.data.cards) === byId(r.cardsDoc().cards) && holdsFailed(r, d);
 // adopt cards, and the cards part of adopt batches/<id>: add every card that the board has and the state lacks,
 // keep the later "updated" of a card in both, say what changed, then write the cards pinned to v (the dumped
 // version) unless the board holds them. group: the lines of that write; lead: a line printed only with that write.
@@ -1854,6 +2072,8 @@ function cmdCheck(a, out) {
   if (!P.cfg.link_hosts.length) log("note: config link_hosts: none, so sync refuses every card link. A card needs no link");
   const rl = rulesLine(rs, "check", a);
   if (rl) log(rl);
+  // A source that stays marked failed is named on every check, so that it is not forgotten.
+  failedLines(r).forEach((l) => log(l));
   // A state card that breaks a check is a note: a new check must not block the config write that brings it. A check
   // that took too long is a problem of the check itself.
   r.st.cards.forEach((x) => {
@@ -2045,7 +2265,7 @@ function cmdWatch(a, log) {
 
 // Both default folders hold a state file and no --state was given: .board is read, board is not.
 const oldBoard = (a) => !a.state && fs.existsSync(path.join(BOARD_DIR, "state.json")) && fs.existsSync(path.join("board", "state.json"));
-export const COMMANDS = { confirm: cmdConfirm, check: cmdCheck, sync: cmdSync, close: cmdClose, read: cmdRead, comment: cmdComment, waiting: cmdWaiting, ack: cmdAck, status: cmdStatus, watch: cmdWatch, guide: cmdGuide, purge: cmdPurge, adopt: cmdAdopt, push: cmdPush, page: cmdPage };
+export const COMMANDS = { confirm: cmdConfirm, check: cmdCheck, sync: cmdSync, failed: cmdFailed, close: cmdClose, read: cmdRead, comment: cmdComment, waiting: cmdWaiting, ack: cmdAck, status: cmdStatus, watch: cmdWatch, guide: cmdGuide, purge: cmdPurge, adopt: cmdAdopt, push: cmdPush, page: cmdPage };
 export function run(argv, log = console.log) {
   const help = (x) => x === "--help" || x === "-h";
   if (help(argv[0]) || (argv.length === 2 && COMMANDS[argv[0]] && help(argv[1]))) { log(USAGE); return 0; }

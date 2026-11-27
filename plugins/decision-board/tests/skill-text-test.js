@@ -146,6 +146,21 @@ ok("writes.md holds the three ways out; SKILL.md names it, --confirmed and confi
   for (const s of ["references/writes.md", "`--confirmed`", "`node S confirm`", "`Not confirmed`"]) assert.ok(md.includes(s), s);
   assert.ok(md.includes("do what the line says") === false, "the recovery detail moved to writes.md");
 });
+ok("triage.md holds the triage rules; cards.md, board-refresh and data-model.md point to it", () => {
+  const t = read(REF, "triage.md");
+  for (const s of ["## Needs you and info", '"Needs you"', "`kind` `info`", "Never post a question as `info`"]) assert.ok(t.includes(s), s);
+  for (const s of ['"Needs you" is a button', "the order of the\nAll tab"]) assert.ok(t.includes(s), s);
+  for (const s of ["## A card kept as a note", "`Keep as a note: <card title>`", "A kept note is not an answer", "`.board/rules.md`"]) assert.ok(t.includes(s), s);
+  assert.ok(t.includes("The operator sees the card id on the card and can name a\ncard by it"));
+  for (const s of ["## A source that failed", 'node S failed <source> --reason "<why>"', "Never sync it from an empty or a partial file", "clears the mark", "node S failed --clear <source>", "Never put a token"]) assert.ok(t.includes(s), s);
+  assert.equal((read(REF, "cards.md").match(/triage\.md/g) || []).length, 1, "one pointer line in cards.md");
+  const rs = read(ROOT, "skills", "board-refresh", "SKILL.md");
+  assert.ok(rs.includes('`node S failed <source> --reason "<why>"`') && rs.includes("`references/triage.md` of the decision-board skill"));
+  assert.match(read(REF, "data-model.md"), /\| `cards` \|[^\n]*`failed`[^\n]*`failed: \[\{source, since, reason\}\]`[^\n]*triage\.md/);
+  assert.ok(!SKILL_MD().includes("triage"), "SKILL.md stays as it is: cards.md names the file");
+  // The style of agent text: no contraction, no semicolon, no em-dash.
+  assert.ok(!/[;\u2014]|\b\w+n't\b|\b(should|could|would|may|might|shall)\b/i.test(t), "plain sentences");
+});
 ok("README has a Wake modes table", () => {
   const r = read(ROOT, "README.md");
   assert.ok(r.includes("## Wake modes") && r.includes("Cost while idle"));
