@@ -660,5 +660,18 @@ ok("retired ids: the id of a closed card that is still on the board is allowed; 
   assert.ok(card(b, "old-dns"));
   assert.doesNotMatch(cmd(b, "check").text, /retired ids/);
 });
+ok("retired ids: the ledger is seeded from purged/<stamp>/cards; a card on the board is not retired; repeated runs change nothing", () => {
+  const b = fresh();
+  const put = (stamp, id) => { const d = path.join(b.board, "purged", stamp, "cards"); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, id + ".json"), JSON.stringify({ id }) + "\n"); };
+  put("20260101T000000", "long-gone"); put("20260101T000000", "disk-size");   // disk-size is on the board again
+  const r = cmd(b, "check");
+  assert.match(r.text, /; retired ids 1/, r.text);
+  assert.deepEqual(JSON.parse(fs.readFileSync(b.state, "utf8")).retired, ["long-gone"]);
+  cmd(b, "check"); cmd(b, "check");
+  assert.deepEqual(JSON.parse(fs.readFileSync(b.state, "utf8")).retired, ["long-gone"]);
+  const s = sync(b, [yn("long-gone")]);
+  assert.deepEqual([s.code, s.lines[0]], [1, "long-gone: this id was purged; choose a new id"]);
+  assert.equal(sync(b, [yn("disk-size", { title: "Again?" })]).code, 0);
+});
 removeTmp(tmp);
 if (failed) { console.log(failed + " of " + n + " failed"); process.exitCode = 1; }

@@ -23,5 +23,5 @@ An answer stays in `.board/decisions.md` either way, and `.board/purged/` keeps 
 A purged id is retired for good: `sync` refuses a card file that carries it ("this id was purged; choose a new id"),
 so an answer given once never attaches to another question. Post a new question under a new id. A `--source` file
 (`board-refresh`) skips the row of a retired id with a `note: skipped` line, so one returning item does not block the
-rest. `check` prints the count of retired ids. The id of a closed card that is still on the board stays free: post the
+rest. `check` prints the count of retired ids. Every command also adds to the ledger each id in `.board/purged/*/cards/` that is not a card of the state, so cards purged earlier are retired too; deleting those folders together with the state is what loses the ledger. The id of a closed card that is still on the board stays free: post the
 refined question under it.

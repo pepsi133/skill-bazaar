@@ -438,6 +438,18 @@ class Run {
       const v = ackValue(ackEntry(this.st.pending[k]));
       if (v) this.st.pending[k] = v; else delete this.st.pending[k];
     }
+    // The ledger of retired ids is rebuilt from the card copies of purged/<stamp>/cards/: an id there that the state does
+    // not hold as a card (a card of a purge that adopt has not finished counts as gone) is retired. Safe to repeat.
+    const held = new Set(this.st.cards.map((c) => c.id).filter((id) => !(this.st.purge || []).includes(id))), seed = [];
+    const pdir = path.join(this.dir, "purged");
+    for (const st of fs.existsSync(pdir) ? fs.readdirSync(pdir) : []) {
+      const cdir = path.join(pdir, st, "cards");
+      for (const fn of fs.existsSync(cdir) && fs.statSync(cdir).isDirectory() ? fs.readdirSync(cdir) : []) {
+        let o; try { o = JSON.parse(fs.readFileSync(path.join(cdir, fn), "utf8")); } catch (e) { continue; }
+        if (isPlain(o) && plainId(o.id) && !held.has(o.id) && !(this.st.retired || []).includes(o.id) && !seed.includes(o.id)) seed.push(o.id);
+      }
+    }
+    if (seed.length) this.st.retired = (this.st.retired || []).concat(seed);
     // A write that names a file outside this board folder's out folder (the folder was renamed, moved or copied): the
     // regular file of the same collection and name under this out folder, if there is one. Nothing else is ever named.
     const outDir = path.join(this.dir, "out"), bad = (x) => !x || x === "." || x === "..";
