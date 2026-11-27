@@ -22,5 +22,6 @@ the last printed one is unconfirmed:
 
 A refusal names every unconfirmed key. Do the steps for each key, then run the command again.
 
-`read` can list a batch with a line that says its ack was passed already. The ack is not lost: the dump is stale (a
-file of an old `P4` is still in `.board/dump`). Run `rm -rf .board/dump`, `P4` again, then `read`.
+`read` can list a batch with a line that says its ack was passed already. Most likely the dump is stale (a file of an
+old `P4` is still in the dump folder the line names). Run `rm -rf` on that folder, `P4` again, then `read`. If a fresh
+dump still lists the batch, the array was refused or lost: run the `node S push batches/<id>` line, pass the array, confirm.

@@ -1184,9 +1184,9 @@ function cmdRead(a, log) {
 // ack and read: the line for a batch whose ack this state printed but the dump does not show as handled.
 // bid is a plain id: ack checks its argument, and readDump lets only plain batch ids in.
 const pushHint = (bid, r) => `ack ${bid}: its write is printed but not confirmed. Run: node ${SELF} push batches/${bid}${r.ctx().state}`;
-// read: a listed batch whose ack array is confirmed. Most likely the dump is stale; the push stays for an array that
-// was confirmed without being passed.
-const staleHint = (bid, a, r) => `ack ${bid}: passed already. If the dump still lists it as waiting, the dump is stale: rm -rf ${r.ctx().dump}, then P4, then read again. Only if you never passed its array: Run: node ${SELF} push batches/${bid}${r.ctx().state}`;
+// read: a listed batch whose ack array is confirmed. Most likely the dump is stale; if a fresh dump still lists it, the
+// array was refused, lost or never passed, and push prints it again.
+const staleHint = (bid, a, r) => `ack ${bid}: passed already. If the dump still lists it as waiting, the dump is stale: rm -rf ${r.ctx().dump}, then P4, then read again. If a fresh dump still lists it: Run: node ${SELF} push batches/${bid}${r.ctx().state}`;
 // Card ids that a command prints inside a command line: plain ids only, else one refusal that shows the id quoted.
 function plainCardIds(ids, cmd) { const bad = ids.find((id) => !plainId(id)); if (bad !== undefined) fail(`${cmd}: ${q(bad)} is not a card id`); }
 // ---- ack: an update of batches/<id> to status "handled", pinned to version 1 (the page writes a batch once, with
@@ -1600,8 +1600,8 @@ function cmdAdopt(a, log) {
 // update then keeps the version it was printed with). The batch update goes again unless the board holds it. An
 // ack that changed cards carries no cards write: its cards are built from the state. A dump with cards/main merges
 // them as adopt cards does and writes them in the same array, pinned to the dumped version; a dump without cards
-// names adopt cards. Until a dump shows the cards, the next cards write is a create, which the board refuses, so a
-// sync or close in between cannot pin a version another writer made; adopt cards pins it anew.
+// names adopt cards. Until a dump shows the cards, this state knows no cards version: a sync or close in between is
+// refused by the script, which names adopt cards, so it cannot pin a version another writer made.
 function adoptBatch(r, key, d, v, dump, log) {
   const e = ackEntry(r.st.pending[key]), ctx = r.ctx(), cd = dump.col("cards").get(CARDS);
   const cv = e.cards && cd ? pin("cards", CARDS, cd) : undefined;

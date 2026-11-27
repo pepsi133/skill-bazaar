@@ -453,6 +453,24 @@ ok("read: a batch whose ack is confirmed but still listed as waiting: the line s
   assert.ok(lines[0].includes("passed already") && lines[0].includes("the dump is stale") && lines[0].includes("then P4"), lines[0]);
   assert.ok(!lines[0].includes("not confirmed"), lines[0]);
 });
+ok("read: an ack that was passed, lost and confirmed: a fresh dump still lists the batch, read prints the push, and the push lands", () => {
+  const b = fresh();
+  dumped(b, "ack", ACKED, "--close", "disk-size");               // printed, the call is lost or refused, never applied
+  cmd(b, "confirm");
+  const line = ok2(b, "read").lines.find((l) => l.includes(`ack ${ACKED}`));
+  assert.ok(line.includes("If a fresh dump still lists it: Run: node ") && line.includes(` push batches/${ACKED} `), line);
+  recover(b);
+  settled(b, { [ACKED]: 2 }, ["disk-size"]);
+});
+ok("sync with no known cards version and nothing pending is a create: the board refuses it onto cards it holds", () => {
+  const b = fresh();
+  edit(b.state, (x) => { delete x.next.cards; if (x.pending) delete x.pending.cards; });
+  assert.equal(cmd(b, "check").code, 0);
+  const s = sync(b, [yn("mine")]);
+  assert.equal(s.code, 0, s.text);
+  assert.deepEqual(writesOf(s.lines).flat().map((w) => [w.collection, w.if_version]), [["cards", undefined]], s.text);
+  assert.throws(() => apply(b, s), /cards\/main exists, if_version is required/);
+});
 ok("a lost ack --close, then exactly one other write: the push is refused, adopt merges, the other writer's card stays", () => {
   const b = fresh();
   const r = dumped(b, "ack", ACKED, "--close", "disk-size");     // the array is never applied
