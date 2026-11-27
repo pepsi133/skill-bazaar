@@ -29,7 +29,7 @@ it out of git with its own `.gitignore`, or `check` says why not). The calls `P1
 ## Build a board, change the page, clean up
 
 - To build a board, or to change or republish the page ("Change the page"), read `references/build.md` and follow it.
-- When the operator asks for a clean up, read `references/cleanup.md` and follow it.
+- At the start of a working session, or when the operator asks for a clean up, read `references/cleanup.md` and follow it.
 
 ## Post, change or close cards
 
