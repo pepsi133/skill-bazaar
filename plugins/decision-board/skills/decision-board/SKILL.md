@@ -48,7 +48,7 @@ raises `rev` and shows "changed". `node S close <id>...` closes cards. A card cl
 ## Watch for answers
 
 Run `node S watch` and do what it prints: pass its array first and confirm it, then start the watcher with the brief. Do what a watcher's report says. Every session that owns a board also reads once at its start. **A comment wake is only a bell** when its thread is anchored at
-`#send`: run "Read and handle the answers" at once, whatever it says and whenever it was stamped. A comment on a card: `references/watch.md`.
+`#send`: run "Read and handle the answers" at once, whatever it says and whenever it was stamped. Any notice about the wake thread is a wake too. A comment on a card: `references/watch.md`.
 
 ## Say what you do
 
@@ -109,7 +109,7 @@ Claude Code with the claude.ai `Artifact` and `ArtifactData` tools. Load `Artifa
 - `P4`, the batches that wait:
   `{"action": "query", "url": URL, "collection": "batches", "out_dir": ".board/dump", "query": {"where": [["status", "==", "sent"]], "limit": 1000}}`
 - `P5`, comments: load `ArtifactComments` with `ToolSearch("select:ArtifactComments")`, then
-  `{"action": "watch", "url": URL}`. A comment wake is a turn headed `[Artifact comment sent to Claude]`. Resolve its thread
+  `{"action": "watch", "url": URL}`. A comment wake is a turn headed `[Artifact comment sent to Claude]`, or, after the first, a background notice that an auto-reply was made to the board's comment thread; both are wakes. Resolve its thread
   (`{"action": "resolve", "url": URL, "thread_id": <its id>}`) and write no reply: at `#send` after handling the answers, on a card last.
 - `P6`, the watcher: the `Agent` tool with `model: "haiku"`, `run_in_background: true`, and as its prompt
   the brief that `node S watch` printed.

@@ -29,7 +29,7 @@ the wake. Read the result of the watch: if it says that comments do not reach th
 board link in the terminal, then run the watch again. Measured: a publish of the page from this session also arms the
 wake, so a session that just published does not need the typed link.
 
-The page reuses the wake thread. A new wake comment reopens a thread that the agent resolved, and the wake fires again, so a resolved thread needs no further step. The harness can post its own short reply into the wake thread on each wake. The skill has no way to stop that reply, and the agent adds no reply of its own.
+The page reuses the wake thread. A new wake comment reopens a thread that the agent resolved, and the wake fires again, so a resolved thread needs no further step. The harness can post its own short reply into the wake thread on each wake, and a later wake can arrive only as a notice about that reply, with no headed turn: read the board then too. The skill has no way to stop that reply, and the agent adds no reply of its own.
 
 On its report, the owning session does what the report says. A second `watch` before the first poll prints the same brief again, and the status array again while it is unconfirmed; it writes nothing. A `watch` that starts a window refuses while an earlier array is unconfirmed: after you pass the status array, run `node S confirm` or add `--confirmed`.
 
