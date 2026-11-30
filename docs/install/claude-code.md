@@ -36,7 +36,7 @@ under `plugins/<name>/`. Add the marketplace once, then install only what you wa
 claude plugin marketplace add pepsi133/skill-bazaar
 # or: claude plugin marketplace add /path/to/skill-bazaar
 
-# Then install entries by name — the full list:
+# Then install entries by name:
 claude plugin install mikrotik-routeros@skill-bazaar  # MikroTik RouterOS design, config, audit and troubleshooting
 claude plugin install agent-delegation@skill-bazaar   # Protocol for briefing a subagent that cannot ask you mid-run
 claude plugin install caveman@skill-bazaar            # Vendored, pinned caveman: ultra-compressed replies, ~75% fewer output tokens

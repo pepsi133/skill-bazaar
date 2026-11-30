@@ -15,7 +15,7 @@ plugin. Every skill in this marketplace installs as a plugin, so the user has no
 The fix has to happen here.
 
 Each length below is the parsed `description` value from the SKILL.md frontmatter
-(YAML-loaded, then counted in characters), measured on 2026-10-11 over every tracked
+(YAML-loaded, then counted in characters), measured over every tracked
 `SKILL.md`. Only skills the model can invoke count: a skill with
 `disable-model-invocation: true` keeps its description out of context, and
 `templates/skill/` is not installed.
