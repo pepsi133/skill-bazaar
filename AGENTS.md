@@ -115,8 +115,8 @@ roadmap/{backlog,in-progress,done}/  — Idea tracking (kanban-style)
    {"source": "url", "url": "https://<host>/<path>.git"}
    ```
 
-   - **The forms are closed.** The object carries `source`, and `repo` or `url`. Every
-     other form (`git-subdir` included) and every other key fails, `ref` included.
+   - **The forms are closed.** The object carries `source`, `repo` or `url`, and an optional `sha`.
+     Every other form (`git-subdir` included) and every other key fails, `ref` included.
    - **The entry carries no pin.** It follows the default branch of the outside repository,
      so a version bump there reaches users with no commit here. The same maintainer audits
      both repositories before each publication. A `sha` is optional: when it is there it is
