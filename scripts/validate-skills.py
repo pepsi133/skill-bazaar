@@ -2,6 +2,10 @@
 """Validate SKILL.md frontmatter, command and agent files, plugin manifests, the
 marketplace manifest, and roadmap frontmatter across the repo.
 
+A marketplace entry is either a path to a plugin directory in this tree, or an
+object that names an outside repository (AGENTS.md, plugin rule 7). The
+second kind is checked from the entry alone: this script opens no connection.
+
 Some checks are deliberately stricter than Claude Code itself; each is marked
 "House style" where it is enforced. Checks that guard *loadability* — whether the
 platform will read a file at all — are not style, and are marked as such.
@@ -44,6 +48,7 @@ import json
 import re
 import sys
 from pathlib import Path, PurePosixPath
+from urllib.parse import urlsplit
 
 COMPONENT_DIRS = ("commands", "agents")
 KEBAB_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -51,6 +56,17 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 ROADMAP_TYPES = {"skill", "mcp", "plugin", "meta"}
 BLOCK_SCALAR_HEADERS = (">-", ">", ">+", "|-", "|", "|+")
 LIST_ITEM_RE = re.compile(r"^-(\s|$)")
+DESCRIPTION_CAP = 1024
+
+# A marketplace entry whose plugin lives in an outside repository. See "Plugin
+# Authoring Rules", rule 7, in AGENTS.md. Each form maps to its locator key.
+OUTSIDE_SOURCE_FORMS = {"github": "repo", "url": "url"}
+OUTSIDE_ENTRY_KEYS = {"name", "source", "description"}
+GITHUB_REPO_RE = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/[A-Za-z0-9._-]{1,100}$"
+)
+GIT_URL_PATH_RE = re.compile(r"^(/[A-Za-z0-9._~-]+)+\.git$")
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 
 
 class Problem:
@@ -285,8 +301,10 @@ def check_skill_md(path: Path, repo_root: Path) -> list[Problem]:
             problems.append(Problem(rel, "'description' is empty"))
         # House style, stricter than the platform's 1536: a description this long
         # is being used as documentation rather than as a routing decision.
-        if len(description) > 1024:
-            problems.append(Problem(rel, f"'description' is {len(description)} characters, max is 1024"))
+        if len(description) > DESCRIPTION_CAP:
+            problems.append(
+                Problem(rel, f"'description' is {len(description)} characters, max is {DESCRIPTION_CAP}")
+            )
 
     # Optional "## Platform execution notes" placement check: if present, it
     # must be the last H2 section in the document body.
@@ -481,6 +499,123 @@ def _packaged_plugin_dirs(repo_root: Path) -> list[Path]:
     return dirs
 
 
+def check_outside_source(
+    rel: str,
+    idx: int,
+    entry: dict,
+    name: str | None,
+    owner: str | None,
+    repo_root: Path,
+) -> list[Problem]:
+    """Check an entry whose `source` is an object naming an outside repository.
+
+    Nothing here opens a connection: the checks read the entry and this tree
+    only. Whether the repository exists, and what it holds, is not checked.
+    """
+    problems: list[Problem] = []
+    source = entry["source"]
+    where = f"plugins[{idx}]"
+
+    def add(message: str) -> None:
+        problems.append(Problem(rel, f"{where}{message}"))
+
+    form = source.get("source")
+    if not isinstance(form, str) or form not in OUTSIDE_SOURCE_FORMS:
+        add(
+            f".source.source is {form!r}; an outside source is "
+            "'github' (with 'repo') or 'url' (with 'url')"
+        )
+        return problems
+    locator_key = OUTSIDE_SOURCE_FORMS[form]
+
+    allowed = {"source", locator_key, "sha"}
+    for key in sorted(set(source) - allowed):
+        add(f".source has the key '{key}'; a '{form}' source carries {sorted(allowed)} only")
+
+    locator = source.get(locator_key)
+    if not isinstance(locator, str) or not locator:
+        add(f".source is missing '{locator_key}'")
+    elif "placeholder" in locator.lower():
+        add(
+            f".source.{locator_key} '{locator}' is a placeholder; "
+            "put the name of the real repository there"
+        )
+    elif form == "github":
+        if (
+            not GITHUB_REPO_RE.match(locator)
+            or locator.endswith(".git")
+            or locator.split("/", 1)[1] in (".", "..")
+        ):
+            add(f".source.repo '{locator}' is not 'owner/name'")
+        elif owner is None:
+            add(
+                ".source.repo cannot be checked: marketplace.json has no 'owner.name' "
+                "to compare the owner of the repository with"
+            )
+        elif locator.split("/", 1)[0].lower() != owner.lower():
+            add(
+                f".source.repo '{locator}' does not belong to '{owner}', the owner of "
+                "this marketplace; vendor a plugin of another author under plugins/"
+            )
+    else:
+        try:
+            parts = urlsplit(locator)
+            host = parts.hostname
+            well_formed = (
+                parts.scheme == "https"
+                and bool(host)
+                and parts.username is None
+                and parts.password is None
+                and parts.port is None
+                and not parts.query
+                and not parts.fragment
+                and bool(GIT_URL_PATH_RE.match(parts.path))
+            )
+        except ValueError:
+            well_formed = False
+        if not well_formed:
+            add(
+                f".source.url '{locator}' is not a plain 'https://host/path.git' address "
+                "(https only, no credentials, port, query or fragment)"
+            )
+
+    # No pin by default: the entry follows the default branch. A 'sha' is
+    # optional, and when it is there it is a full hash.
+    if "sha" in source:
+        sha = source["sha"]
+        if not isinstance(sha, str) or not SHA_RE.match(sha):
+            add(f".source.sha {sha!r} is not a full commit hash (40 lowercase hex characters)")
+        elif set(sha) == {"0"}:
+            add(".source.sha is the all-zero placeholder; put the hash of a real commit there, or drop the key")
+
+    for key in sorted(set(entry) - OUTSIDE_ENTRY_KEYS):
+        add(f" has the key '{key}'; an entry carries {sorted(OUTSIDE_ENTRY_KEYS)} only")
+
+    if name is not None:
+        if not KEBAB_RE.match(name):
+            add(f".name '{name}' is not valid kebab-case (a-z0-9, single hyphens)")
+        if len(name) > 64:
+            add(f".name is {len(name)} characters, max is 64")
+        # One name, one home: a folder of that name here would be a second copy.
+        if "/" not in name and name not in (".", ".."):
+            for parent in ("plugins", "skills"):
+                if (repo_root / parent / name).exists():
+                    add(
+                        f" points at an outside repository, but '{parent}/{name}' "
+                        "exists in this repository too"
+                    )
+
+    # No manifest in this tree to compare with, so the entry carries the only
+    # copy of the description that this repository can check.
+    description = entry.get("description")
+    if not isinstance(description, str) or not description.strip():
+        add(" missing or empty 'description' field")
+    elif len(description) > DESCRIPTION_CAP:
+        add(f".description is {len(description)} characters, max is {DESCRIPTION_CAP}")
+
+    return problems
+
+
 def check_marketplace_json(repo_root: Path) -> list[Problem]:
     problems: list[Problem] = []
     path = repo_root / ".claude-plugin" / "marketplace.json"
@@ -507,6 +642,11 @@ def check_marketplace_json(repo_root: Path) -> list[Problem]:
         problems.append(Problem(rel, "'plugins' field missing or not a list"))
         return problems
 
+    owner_field = data.get("owner")
+    owner = owner_field.get("name") if isinstance(owner_field, dict) else None
+    if not isinstance(owner, str) or not owner.strip():
+        owner = None
+
     resolved_root = repo_root.resolve()
     listed_sources: set[Path] = set()
     for idx, entry in enumerate(plugins):
@@ -518,6 +658,10 @@ def check_marketplace_json(repo_root: Path) -> list[Problem]:
             problems.append(Problem(rel, f"plugins[{idx}] missing or empty 'name' field"))
             name = None
         source = entry.get("source")
+        if isinstance(source, dict):
+            # An outside repository: no folder and no manifest in this tree.
+            problems.extend(check_outside_source(rel, idx, entry, name, owner, repo_root))
+            continue
         if not isinstance(source, str) or not source:
             problems.append(Problem(rel, f"plugins[{idx}] missing 'source' field"))
             continue

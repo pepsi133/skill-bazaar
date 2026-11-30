@@ -616,6 +616,176 @@ class MarketplaceJsonTests(unittest.TestCase):
         self.assertTrue(any("missing or empty 'name'" in p.message for p in problems))
 
 
+class OutsideSourceTests(unittest.TestCase):
+    """An entry whose `source` is an object that names an outside repository."""
+
+    SHA = "0123456789abcdef0123456789abcdef01234567"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.addCleanup(self._tmp.cleanup)
+
+    def _github(self, **changes) -> dict:
+        source = {"source": "github", "repo": "example-owner/outside-plugin"}
+        source.update(changes)
+        return {k: v for k, v in source.items() if v is not None}
+
+    def _url(self, url: str) -> dict:
+        return {"source": "url", "url": url}
+
+    def _messages(self, source, owner="example-owner", **entry_changes) -> list[str]:
+        entry = {"name": "outside-plugin", "source": source, "description": "desc"}
+        entry.update(entry_changes)
+        entry = {k: v for k, v in entry.items() if v is not None}
+        data = {"plugins": [entry]}
+        if owner is not None:
+            data["owner"] = {"name": owner}
+        write(self.root / ".claude-plugin" / "marketplace.json", json.dumps(data))
+        return [p.message for p in validate_skills.check_marketplace_json(self.root)]
+
+    def assertRejected(self, messages: list[str], fragment: str) -> None:
+        self.assertTrue(any(fragment in m for m in messages), messages)
+
+    def test_github_source_without_a_pin_needs_no_manifest_here(self):
+        self.assertEqual(self._messages(self._github()), [])
+
+    def test_pin_is_optional_and_accepted_when_well_formed(self):
+        self.assertEqual(self._messages(self._github(sha=self.SHA)), [])
+        source = dict(self._url("https://git.example.com/group/outside-plugin.git"), sha=self.SHA)
+        self.assertEqual(self._messages(source), [])
+
+    def test_owner_comparison_ignores_case(self):
+        self.assertEqual(self._messages(self._github(), owner="Example-Owner"), [])
+
+    def test_url_source_is_accepted(self):
+        self.assertEqual(self._messages(self._url("https://git.example.com/group/outside-plugin.git")), [])
+
+    def test_ref_is_rejected(self):
+        for source in (self._github(ref="main"), self._github(ref="v1.2.0", sha=self.SHA)):
+            self.assertRejected(self._messages(source), "has the key 'ref'")
+
+    def test_other_forms_are_rejected(self):
+        for form in ("git-subdir", "npm", "", None, 7):
+            source = {"source": form, "url": "https://git.example.com/a/b.git", "path": "x", "sha": self.SHA}
+            self.assertRejected(self._messages(source), "an outside source is")
+
+    def test_malformed_pin_is_rejected(self):
+        for sha in ("", "0123456", self.SHA.upper(), self.SHA + "0", "g" * 40, 7):
+            self.assertRejected(self._messages(self._github(sha=sha)), "is not a full commit hash")
+
+    def test_placeholder_pin_is_rejected(self):
+        self.assertRejected(self._messages(self._github(sha="0" * 40)), "all-zero placeholder")
+
+    def test_placeholder_repository_is_rejected(self):
+        for repo in ("example-owner/REPO-NAME-PLACEHOLDER", "example-owner/placeholder"):
+            self.assertRejected(self._messages(self._github(repo=repo)), "is a placeholder")
+        self.assertRejected(
+            self._messages(self._url("https://git.example.com/a/placeholder.git")), "is a placeholder"
+        )
+
+    def test_malformed_repo_is_rejected(self):
+        for repo in (
+            "outside-plugin",
+            "example-owner/",
+            "example-owner/a/b",
+            "example-owner/..",
+            "example-owner/outside-plugin.git",
+            "https://github.com/example-owner/outside-plugin",
+            "example-owner/out side",
+            "-example/outside-plugin",
+        ):
+            self.assertRejected(self._messages(self._github(repo=repo)), "is not 'owner/name'")
+        self.assertRejected(self._messages(self._github(repo=None)), "missing 'repo'")
+
+    def test_repository_of_another_owner_is_rejected(self):
+        self.assertRejected(
+            self._messages(self._github(repo="someone-else/outside-plugin")), "does not belong to"
+        )
+
+    def test_owner_cannot_be_checked_without_a_marketplace_owner(self):
+        self.assertRejected(self._messages(self._github(), owner=None), "has no 'owner.name'")
+
+    def test_malformed_url_is_rejected(self):
+        for url in (
+            "http://git.example.com/a/b.git",
+            "git@git.example.com:a/b.git",
+            "ssh://git@git.example.com/a/b.git",
+            "https://user:secret@git.example.com/a/b.git",
+            "https://git.example.com:8443/a/b.git",
+            "https://git.example.com/a/b",
+            "https://git.example.com/a/b.git?x=1",
+            "https://git.example.com/a/b.git#main",
+            "https:///a/b.git",
+            "file:///a/b.git",
+            "../b.git",
+        ):
+            self.assertRejected(self._messages(self._url(url)), "is not a plain")
+        self.assertRejected(self._messages({"source": "url"}), "missing 'url'")
+
+    def test_unknown_source_key_is_rejected(self):
+        self.assertRejected(self._messages(self._github(path="plugins/x")), "has the key 'path'")
+        # 'repo' belongs to the github form, not to the url form.
+        source = dict(self._url("https://git.example.com/a/b.git"), repo="example-owner/b")
+        self.assertRejected(self._messages(source), "has the key 'repo'")
+
+    def test_extra_entry_key_is_rejected(self):
+        self.assertRejected(self._messages(self._github(), version="1.0.0"), "has the key 'version'")
+
+    def test_name_must_be_kebab_case(self):
+        for name in ("Outside_Plugin", "outside--plugin", "../x"):
+            self.assertRejected(self._messages(self._github(), name=name), "is not valid kebab-case")
+
+    def test_description_is_required_and_capped(self):
+        for description in (None, "", "   ", 7):
+            self.assertRejected(
+                self._messages(self._github(), description=description), "missing or empty 'description'"
+            )
+        self.assertEqual(self._messages(self._github(), description="x" * 1024), [])
+        self.assertRejected(self._messages(self._github(), description="x" * 1025), "max is 1024")
+
+    def test_local_folder_of_the_same_name_is_rejected(self):
+        for parent in ("plugins", "skills"):
+            with self.subTest(parent=parent):
+                folder = self.root / parent / "outside-plugin"
+                folder.mkdir(parents=True)
+                self.assertRejected(self._messages(self._github()), f"'{parent}/outside-plugin' exists")
+                folder.rmdir()
+
+    def test_local_folder_with_a_manifest_is_reported_twice(self):
+        # The folder is a second home for the name, and its manifest is unlisted.
+        write(
+            self.root / "plugins" / "outside-plugin" / ".claude-plugin" / "plugin.json",
+            json.dumps({"name": "outside-plugin", "description": "desc", "version": "0.1.0"}),
+        )
+        messages = self._messages(self._github())
+        self.assertRejected(messages, "'plugins/outside-plugin' exists")
+        self.assertRejected(messages, "not listed in marketplace.json")
+
+    def test_source_that_is_neither_a_path_nor_an_object_is_rejected(self):
+        for source in (None, 7, ["github", "example-owner/outside-plugin"]):
+            self.assertRejected(self._messages(source), "missing 'source' field")
+
+    def test_local_and_outside_entries_live_side_by_side(self):
+        write(
+            self.root / "plugins" / "real-plugin" / ".claude-plugin" / "plugin.json",
+            json.dumps({"name": "real-plugin", "description": "desc", "version": "0.1.0"}),
+        )
+        write(
+            self.root / ".claude-plugin" / "marketplace.json",
+            json.dumps(
+                {
+                    "owner": {"name": "example-owner"},
+                    "plugins": [
+                        {"name": "real-plugin", "source": "./plugins/real-plugin", "description": "desc"},
+                        {"name": "outside-plugin", "source": self._github(), "description": "desc"},
+                    ],
+                }
+            ),
+        )
+        self.assertEqual([str(p) for p in validate_skills.check_marketplace_json(self.root)], [])
+
+
 class RoadmapTests(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
