@@ -69,7 +69,10 @@
     },
     {
       "name": "decision-board",
-      "source": "./plugins/decision-board",
+      "source": {
+        "source": "github",
+        "repo": "pepsi133/decision-board"
+      },
       "description": "Build and run a decision board, a private claude.ai artifact with a database, where an agent posts questions, actions and reference pages and the operator answers from a phone or a browser. One unchanged page, set up by a config document in the database."
     }
   ]

@@ -63,7 +63,7 @@ skill-bazaar/
 ├── templates/              # Skeleton files for new contributions
 ├── roadmap/                # Kanban-style idea/progress tracking
 ├── docs/install/           # Per-tool installation guides
-├── .claude-plugin/         # marketplace.json — one entry per skill/plugin
+├── .claude-plugin/         # marketplace.json — one entry per skill/plugin, here or in an outside repository
 ├── .agents/                # Antigravity workspace scaffold
 └── .github/workflows/      # CI: validates SKILL.md/plugin/roadmap frontmatter on every PR
 ```

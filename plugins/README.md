@@ -39,6 +39,11 @@ Every plugin here — and every `skills/<name>/` — needs an entry in the repo'
 bundle plugin; the marketplace root is a marketplace, not a plugin.
 `scripts/validate-skills.py` fails if a manifest has no entry or an entry has no manifest.
 
+One kind of entry has no directory here: a plugin of the marketplace owner that lives in a
+repository of its own. Its `source` is an object that names that repository, and it
+installs by name like every other entry. Plugin rule 7 in
+[AGENTS.md](../AGENTS.md) is the rule.
+
 ```bash
 # From a local clone
 claude plugin marketplace add /path/to/skill-bazaar

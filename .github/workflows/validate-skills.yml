@@ -5,9 +5,7 @@
 # runs its own unit tests, and syntax-checks every shell script under
 # plugins/ and scripts/. See scripts/validate-skills.py for exactly what is
 # checked, and for what this deliberately does not check (no security scanning
-# here). It also runs the tests of the decision-board plugin: its node tests
-# and the Python tests of its launcher. Those tests start no terminal, no
-# tmux, no PowerShell and no window, so they need only node, python3 and bash.
+# here).
 # ============================================================================
 
 name: Validate Skills
@@ -39,11 +37,6 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Set up Node
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: "24"
-
       - name: Validate SKILL.md / plugin / marketplace / roadmap frontmatter
         run: python3 scripts/validate-skills.py
 
@@ -62,15 +55,3 @@ jobs:
           if [ "$found" -eq 0 ]; then
             echo "No *.sh files found under plugins/ or scripts/ — nothing to check."
           fi
-
-      - name: Run decision-board plugin tests (node)
-        run: |
-          set -euo pipefail
-          cd plugins/decision-board
-          for t in tests/*-test.js tests/*-test.mjs; do
-            echo "Running $t"
-            node "$t" || exit 1
-          done
-
-      - name: Run decision-board launcher tests (python)
-        run: python3 -m unittest discover -s plugins/decision-board/launcher/tests -p '*_test.py'

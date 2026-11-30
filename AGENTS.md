@@ -106,6 +106,41 @@ roadmap/{backlog,in-progress,done}/  — Idea tracking (kanban-style)
    `claude plugin details <name>` counts skills, agents and hooks; a count of 0 where you
    shipped one means it did not load. No CLI lists commands, so prove a command by loading
    the plugin with `claude --plugin-dir <path>` and running it once.
+7. **A plugin of the marketplace owner can live in a repository of its own.** This
+   repository then holds its marketplace entry and nothing else of it, and the entry's
+   `source` is an object in place of a path. Two forms are accepted:
+
+   ```json
+   {"source": "github", "repo": "<owner>/<name>"}
+   {"source": "url", "url": "https://<host>/<path>.git"}
+   ```
+
+   - **The forms are closed.** The object carries `source`, and `repo` or `url`. Every
+     other form (`git-subdir` included) and every other key fails, `ref` included.
+   - **The entry carries no pin.** It follows the default branch of the outside repository,
+     so a version bump there reaches users with no commit here. The same maintainer audits
+     both repositories before each publication. A `sha` is optional: when it is there it is
+     the full commit hash, 40 lowercase hex characters, and it freezes the plugin at that
+     commit until a commit here changes it.
+   - **The repository belongs to the marketplace owner.** The validator compares the owner
+     in a `github` `repo` with `owner.name` in `marketplace.json`. A `url` has no owner
+     field to compare, so the review confirms it. A plugin of another author does not take
+     this route: it is vendored under `plugins/<name>/` with its `UPSTREAM.md`.
+   - **One name, one home.** No `plugins/<name>/` and no `skills/<name>/` of the entry's
+     name exists here. Rules 1 and 2 do not apply to such a plugin: its directory, its
+     manifest and its tests are in its own repository, and its version comes from its own
+     `plugin.json`.
+   - **The entry's `description` equals the manifest's in the outside repository.** The
+     validator opens no connection, so it cannot compare the two; when the description
+     changes there, change it here.
+
+   For such an entry `scripts/validate-skills.py` checks: `name` in kebab-case, a
+   `description` that is present and within the 1024-character cap, the form and its keys,
+   a well-formed `repo` (`owner/name`) or `url` (plain `https`, ending in `.git`, with no
+   credentials, port, query or fragment), the owner, a `sha` when there is one, and the
+   absence of a local folder of the same name. A placeholder fails: a `repo` or `url` that
+   contains the word `placeholder`, or a `sha` of 40 zeros. The validator does not check
+   that the repository exists.
 
 ## MCP Server Config Rules
 
@@ -134,12 +169,12 @@ roadmap/{backlog,in-progress,done}/  — Idea tracking (kanban-style)
 - Before opening a PR, run the structural validator locally:
   `python3 scripts/validate-skills.py`. It checks `SKILL.md` frontmatter (`name` present, kebab-case,
   matching its directory; `description` present and within the 1024-character cap), plugin
-  manifests, `.claude-plugin/marketplace.json` (each entry's `description` must equal its plugin manifest's), roadmap frontmatter (which `roadmap/README.md`
+  manifests, `.claude-plugin/marketplace.json` (each entry's `description` must equal its plugin manifest's; an entry
+  that points at an outside repository follows plugin rule 7), roadmap frontmatter (which `roadmap/README.md`
   defines, not this file), and the rule that every file under `commands/` and `agents/` is
   Markdown with frontmatter — the loader silently skips
   anything else. It prints `path: message` for every problem it finds — the same check CI runs on
-  every PR and push to `main` (`.github/workflows/validate-skills.yml`). That workflow also runs
-  the node tests of `plugins/decision-board` and the Python tests of its launcher. It reads structure
+  every PR and push to `main` (`.github/workflows/validate-skills.yml`). It reads structure
   only: prose quality and the skill's actual behaviour are yours to test.
 
 ## Repo hygiene — this repo is public
@@ -191,7 +226,10 @@ destination is not something the user typed, configured, or named, it does not b
 file.
 
 A vendored third-party plugin is reviewed for egress at its pinned commit before it is added,
-and again on every pin bump (each plugin's `UPSTREAM.md` carries the procedure).
+and again on every pin bump (each plugin's `UPSTREAM.md` carries the procedure). A plugin
+that the marketplace serves from an outside repository (plugin rule 7) is not vendored and
+carries no pin: this policy applies in its own repository, and the same maintainer audits
+that repository before each publication.
 
 CI does not yet assert the floor by grep over hook and script sources, so the check is
 manual. The grep is the floor, the review is the check.
@@ -209,5 +247,6 @@ no new exposure, and an endpoint the user picked is one they already trust. An e
 removing **your own** contribution's entry is part of adding or removing the contribution,
 and the validator fails if you don't. Change only that entry — never another's, and never
 the top-level `name`/`owner`/`description`. An entry carries `name`, `source` and
-`description` only, and `source` is `./skills/<name>` or `./plugins/<name>`. Maintainer
-review still applies (see `CODEOWNERS`).
+`description` only, and `source` is `./skills/<name>` or `./plugins/<name>`. The one other
+`source` is the object of plugin rule 7, for a plugin of the marketplace owner that
+lives in a repository of its own. Maintainer review still applies (see `CODEOWNERS`).
