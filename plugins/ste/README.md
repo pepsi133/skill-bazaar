@@ -316,8 +316,10 @@ combination.
 
 **`timeout` and `statusMessage` are documented hook fields.** [hooks.md] documents `timeout`
 in seconds (default 600 for a `command` hook) and `statusMessage` as a custom spinner
-message. This plugin sets `timeout: 5` for both hooks; each is one Node process doing at
-most two small file reads.
+message. Each hook is one Node process doing at most two small file reads.
+The `UserPromptSubmit` hook sets `timeout: 5`. The `SessionStart` hook sets `timeout: 15`,
+because on a resume Claude Code starts several SessionStart hooks at once, and a cold
+Node start then took over 6 seconds, which killed the hook at 5.
 
 **caveman parity.** The mode whitelist, the resolution order (`CAVEMAN_DEFAULT_MODE`, then
 `config.json`, then `full`), and all six prompt patterns were copied from caveman at
