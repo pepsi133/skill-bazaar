@@ -10,7 +10,7 @@
     {
       "name": "mikrotik-routeros",
       "source": "./skills/mikrotik-routeros",
-      "description": "Design, configure, audit, and troubleshoot MikroTik RouterOS networks \u2014 CAPsMAN/wifi, VLANs, firewall and multi-layer NAT, bridging with hardware offload, routing, DHCP, QoS, VPNs, and .rsc scripting on RouterOS 7.20+."
+      "description": "Design, configure, audit, and troubleshoot MikroTik RouterOS networks — CAPsMAN/wifi, VLANs, firewall and multi-layer NAT, bridging with hardware offload, routing, DHCP, QoS, VPNs, and .rsc scripting on RouterOS 7.20+."
     },
     {
       "name": "agent-delegation",

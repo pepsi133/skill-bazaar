@@ -179,11 +179,18 @@ roadmap/{backlog,in-progress,done}/  — Idea tracking (kanban-style)
 
 ## Repo hygiene — this repo is public
 
-**Prepare, never publish.** An agent working here does not run `git push`. It prepares the
-change, commits it, and prints the push command for a person to read and paste. It never
-prints `--no-verify`. The audit that runs before a push is a maintainer procedure and is not
-part of this repository. A plugin or skill ships its functionality and its documentation,
-nothing else: no audit reports, no process notes, no work logs.
+**Audit, then push only on confirmation.** Each `git push` MUST be preceded by an audit of
+the change, and the user MUST confirm that push before it runs. An agent may run `git push`
+only when both conditions hold:
+1. The audit passed: `python3 scripts/validate-skills.py` passes, no hook or script holds a
+   hardcoded network client or literal URL (except a documentation link), and the change
+   holds no secrets, no personal identifiers, and no session identifiers.
+2. The user confirms this push in the current session.
+
+Print the audit result before asking for confirmation. An agent may use `--no-verify` only
+when the user approves that use for the specific push. A plugin or
+skill ships its functionality and its documentation, nothing else: no audit reports, no
+process notes, no work logs.
 
 `.githooks/pre-push` lists what a push would publish and asks `Push? [y/N]`. It is off until
 you link it in your clone: `ln -s ../../.githooks/pre-push .git/hooks/pre-push`.
