@@ -269,6 +269,17 @@ are placeholder dashes — match on the **title/path**, not the description.
 
 ---
 
+## Field caveats
+
+`references/field-caveats.md` lists gotchas confirmed on devices: wifi log
+topics, the CAPsMAN v7 datapath on the CAP side, 802.11r/k/v checks, client MAC
+randomization, hardware offload on ARM64 boards, a scheduler-based rollback for
+risky remote changes, scripting traps (`:pick`, split loops, MAC case, script
+policy) and `/tool fetch` against a third-party web UI. Before you configure or
+debug one of these areas, grep the file for the topic. Do not read it end to end.
+
+---
+
 ## Derived config — show the derivation
 
 For anything computed rather than copied — subnet math, VLAN plans, NAT/firewall
