@@ -1,0 +1,14 @@
+[Unit]
+Description=Start or resume the master Claude ops session in tmux (session-operator)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/session-operator/ops-boot.sh
+# The tmux server runs in its own scope. KillMode=process also keeps a tmux server
+# that the script started without systemd-run, when the unit stops.
+KillMode=process
+TimeoutStartSec=90
+
+[Install]
+WantedBy=default.target

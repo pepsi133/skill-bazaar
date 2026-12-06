@@ -1,0 +1,17 @@
+{
+  "name": "session-operator",
+  "description": "Start, drive and watch Claude Code sessions in tmux and Windows Terminal tabs, and use experimental code mode per session. Use to open a worker session or an ops session that manages one or more repositories.",
+  "version": "0.1.0",
+  "author": {
+    "name": "pepsi133",
+    "url": "https://github.com/pepsi133"
+  },
+  "license": "MIT",
+  "keywords": [
+    "tmux",
+    "sessions",
+    "code-mode",
+    "remote-control",
+    "windows-terminal"
+  ]
+}
