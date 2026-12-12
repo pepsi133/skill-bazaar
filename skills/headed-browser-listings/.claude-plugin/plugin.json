@@ -1,0 +1,21 @@
+{
+  "name": "headed-browser-listings",
+  "description": "Read prices and offer details from marketplace and shop pages that block headless or automated browsers by driving a visible Chromium with a persistent Playwright profile, and record only data seen on opened offer pages.",
+  "version": "0.1.0",
+  "author": {
+    "name": "pepsi133",
+    "url": "https://github.com/pepsi133"
+  },
+  "license": "MIT",
+  "keywords": [
+    "playwright",
+    "browser",
+    "marketplace",
+    "prices",
+    "scraping",
+    "headed"
+  ],
+  "skills": [
+    "."
+  ]
+}
