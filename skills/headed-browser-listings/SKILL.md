@@ -75,6 +75,21 @@ size, used or for-parts items mixed in). So:
 4. A German shop price with 19 % VAT: compare as `price / 1.19 * 1.23` (Polish
    VAT 23 %) and say that you converted it.
 
+## Fallback: Chrome on an Android phone
+
+Use this only when the visible desktop browser is blocked and an Android phone with USB
+debugging is available. Many machines have none: then ask the human to solve the block.
+In one session Allegro blocked the desktop browser but served the same offers to the
+phone's Chrome on the same Wi-Fi.
+
+1. Attach the phone (`adb devices` must list it). On WSL, attach it from Windows with
+   `usbipd.exe attach --wsl --busid <busid>`.
+2. `adb forward tcp:9333 localabstract:chrome_devtools_remote`
+3. Open one tab: `adb shell am start -a android.intent.action.VIEW -d <url> com.android.chrome`
+   (wake the screen first with `adb shell input keyevent KEYCODE_WAKEUP`).
+4. `node scripts/android-cdp-read.mjs <jobs.json> <outdir>`: it drives that tab over the
+   DevTools protocol and saves `<id>.txt` per job. Same pacing and data rule as above.
+
 ## Validation
 
 - [ ] Open each `<id>.png`: a captcha, block, login wall or open consent
