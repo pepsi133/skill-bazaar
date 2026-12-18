@@ -1,0 +1,20 @@
+{
+  "name": "differential-device-testing",
+  "description": "Compare two software or firmware versions on a single stateful device that cannot be cloned: fix the capture set before any change, measure a same-version noise floor, fix the predictions in writing before the change, change exactly one thing, then diff, filter and score against the predictions, strictly in sequence and with n=1 stated.",
+  "version": "0.1.0",
+  "author": {
+    "name": "pepsi133",
+    "url": "https://github.com/pepsi133"
+  },
+  "license": "MIT",
+  "keywords": [
+    "testing",
+    "firmware",
+    "embedded",
+    "differential",
+    "verification"
+  ],
+  "skills": [
+    "."
+  ]
+}

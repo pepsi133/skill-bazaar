@@ -1,0 +1,20 @@
+{
+  "name": "binary-build-diff",
+  "description": "Narrow two builds of the same software or firmware image to the binaries that actually changed: census both trees to a file, level build noise, diff, intersect the per-architecture string and symbol changes where size-delta ranking fails, and match functions between builds on invariants when symbols are stripped.",
+  "version": "0.1.0",
+  "author": {
+    "name": "pepsi133",
+    "url": "https://github.com/pepsi133"
+  },
+  "license": "MIT",
+  "keywords": [
+    "reverse-engineering",
+    "firmware",
+    "binary-diff",
+    "patch-analysis",
+    "analysis"
+  ],
+  "skills": [
+    "."
+  ]
+}

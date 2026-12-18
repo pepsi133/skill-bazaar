@@ -1,0 +1,20 @@
+{
+  "name": "blind-analysis-hygiene",
+  "description": "Keep a blind analysis blind and prove it afterwards: inventory every reachable input, seal by content and by moving files rather than by promise, and label each claim of independent discovery with a provenance level that defaults to unknown when the check is skipped.",
+  "version": "0.1.0",
+  "author": {
+    "name": "pepsi133",
+    "url": "https://github.com/pepsi133"
+  },
+  "license": "MIT",
+  "keywords": [
+    "analysis",
+    "provenance",
+    "blind-test",
+    "contamination",
+    "verification"
+  ],
+  "skills": [
+    "."
+  ]
+}
