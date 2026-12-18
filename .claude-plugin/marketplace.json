@@ -18,11 +18,6 @@
       "description": "Protocol for handing work to a subagent that cannot ask the human mid-run: delegate by default with two main-session carve-outs (secret values, human confirmations), a decision-completeness gate, a pause clause so a subagent that hits an open decision keeps its context and is resumed with the answer, a toolset check before evidence is named, and artifact verification instead of exit codes."
     },
     {
-      "name": "caveman",
-      "source": "./plugins/caveman",
-      "description": "Ultra-compressed communication mode. Cuts ~75% of tokens while keeping full technical accuracy by speaking like a caveman."
-    },
-    {
       "name": "limit-guard",
       "source": "./plugins/limit-guard",
       "description": "Pause a Claude Code session before it burns through the 5-hour or 7-day usage window, wait for the reset without spending tokens, and resume automatically."

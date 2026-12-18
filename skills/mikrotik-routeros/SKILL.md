@@ -438,8 +438,7 @@ This same file runs in more than one agent runtime. Adapt only the mechanics:
 - **Antigravity (Gemini)**: use the built-in browser or terminal `curl` to fetch
   the `.md` docs. Map *Safety* onto the terminal command policy — never run
   device-mutating commands under Turbo without the confirm step; keep
-  destructive MikroTik commands off any auto-run allowlist. Skill lives under
-  `.agents/skills/`.
+  destructive MikroTik commands off any auto-run allowlist.
 
 Keep the instruction logic identical across both; only the fetch/execute
 primitive differs.

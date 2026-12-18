@@ -20,13 +20,13 @@ unrecognized path.
 |---|---|---|
 | What it is | A portable source config a user copies out | A plugin-scoped config Claude Code loads |
 | Who reads it | Nobody, until a user copies it | Claude Code, automatically |
-| Where it goes | Copied to `.mcp.json`, `.cursor/mcp.json`, or pasted into `~/.gemini/settings.json` | Stays at the plugin root, dotted |
+| Where it goes | Copied to the project's `.mcp.json` | Stays at the plugin root, dotted |
 | This template | Yes — undotted on purpose | No. See `templates/plugin/TEMPLATE.md` |
 
 So the undotted name here is deliberate: this directory holds configs that are *offered* to
-a user for several tools, not a file any one tool picks up. `docs/install/claude-code.md`
-shows the copy step (`cp … mcp.json .mcp.json`), and `mcp-servers/README.md` lists where each
-tool reads from.
+a user to copy, not a file Claude Code picks up by itself. `docs/install/claude-code.md`
+shows the copy step (`cp … mcp.json .mcp.json`), and `mcp-servers/README.md` says where
+Claude Code reads it.
 
 If you are adding MCP servers to a plugin rather than publishing a standalone config, you
 want `.mcp.json` at that plugin's root instead, and none of this directory applies.

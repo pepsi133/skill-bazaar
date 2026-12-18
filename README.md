@@ -5,17 +5,11 @@
        alt="Pixel-art shop screen titled Skill Bazaar. A one-eyed shopkeeper behind a counter, three adventurers browsing, and a grid of stall items with Polish bazaar names: katana, petardy, apteczka, bimber.">
 </p>
 
-A curated library of AI agent skills, MCP server configurations, and plugin packages — designed to work across **all** major coding agents.
+A curated library of skills, plugins and MCP server configurations for
+[Claude Code](https://docs.anthropic.com/en/docs/claude-code).
 
-## Supported Tools
-
-| Tool | Skills | MCP Configs | Plugin Wrapper |
-|:-----|:------:|:-----------:|:--------------:|
-| [Claude Code](https://docs.anthropic.com/en/docs/claude-code) | ✅ | ✅ | ✅ (marketplace) |
-| [Antigravity (Gemini)](https://antigravity.google) | ✅ | ✅ | ✅ (.agents/) |
-| [OpenCode](https://opencode.ai) | ✅ | ✅ | — |
-| [Cursor](https://cursor.com) | ✅ | ✅ | — |
-| Any SKILL.md-compatible agent | ✅ | ✅ | — |
+Every skill under `skills/` follows the open SKILL.md format, so another SKILL.md tool can
+also read it: see [docs/install/](docs/install/) for the setup guides.
 
 ## Quick Start
 
@@ -24,16 +18,8 @@ A curated library of AI agent skills, MCP server configurations, and plugin pack
 git clone https://github.com/pepsi133/skill-bazaar.git
 cd skill-bazaar
 
-# Symlink skills into your tool of choice (pick one):
-
-# Claude Code
+# Symlink all skills into Claude Code
 ln -s "$(pwd)/skills" ~/.claude/skills/marketplace
-
-# Antigravity / Gemini (or ~/.agents/skills/marketplace — same tier, takes precedence)
-ln -s "$(pwd)/skills" ~/.gemini/skills/marketplace
-
-# OpenCode
-ln -s "$(pwd)/skills" ~/.config/opencode/skills/marketplace
 ```
 
 ### Or install through the Claude Code marketplace
@@ -57,14 +43,13 @@ See [docs/install/](docs/install/) for detailed per-tool setup guides.
 
 ```
 skill-bazaar/
-├── skills/                 # Cross-tool portable skills (the core), one plugin each
+├── skills/                 # Standalone skills (the portable core), one plugin each
 ├── plugins/                # Self-contained plugin packages (skills + mcp + hooks)
 ├── mcp-servers/            # Shared MCP server configurations
 ├── templates/              # Skeleton files for new contributions
 ├── roadmap/                # Kanban-style idea/progress tracking
 ├── docs/install/           # Per-tool installation guides
 ├── .claude-plugin/         # marketplace.json — one entry per skill/plugin, here or in an outside repository
-├── .agents/                # Antigravity workspace scaffold
 └── .github/workflows/      # CI: validates SKILL.md/plugin/roadmap frontmatter on every PR
 ```
 
@@ -79,11 +64,15 @@ skill-bazaar/
 
 ## Philosophy
 
-**Skills are the portable core.** The `SKILL.md` format ([agentskills.io](https://agentskills.io)) is the open standard adopted by 25+ agent platforms. Every skill in this repo follows it, making them work with any compatible tool via clone + symlink.
+**Skills are the core.** Every skill follows the open `SKILL.md` format
+([agentskills.io](https://agentskills.io)), and Claude Code is the tool it is written and
+tested for.
 
-**MCP configs are near-universal.** The `mcpServers` JSON format is recognized by Claude Code, Antigravity, Cursor, OpenCode, and most MCP-speaking tools.
+**MCP configs use the standard format.** Each config under `mcp-servers/` uses the
+`mcpServers` JSON format that Claude Code reads.
 
-**Plugin wrappers are thin.** Tool-specific wrappers (`.claude-plugin/`, `.agents/`) are scaffolded but never duplicate content — they point back to the shared `skills/` and `mcp-servers/` directories. A standalone skill's own `.claude-plugin/plugin.json` sits beside its `SKILL.md` and adds nothing but metadata, so the folder stays portable to any SKILL.md-compatible tool.
+**Plugin wrappers are thin.** A standalone skill's own `.claude-plugin/plugin.json` sits
+beside its `SKILL.md` and adds only metadata. It never duplicates the skill content.
 
 ## Contributing
 
@@ -92,5 +81,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how to add skills, plugins, and MCP s
 ## License
 
 [MIT License](LICENSE) for this repository's own code and docs. Vendored third-party
-plugins keep their upstream license alongside their files (e.g. `plugins/caveman/LICENSE`,
-MIT, © Julius Brussee); each such directory has an `UPSTREAM.md` naming the pin and license.
+plugins keep their upstream license alongside their files (e.g.
+`plugins/ste/vendor/LICENSE.SimpleEnglish-MIT`, MIT, © AminBlg); each such directory has an `UPSTREAM.md` naming the pin and license.

@@ -15,19 +15,7 @@ git clone https://github.com/pepsi133/skill-bazaar.git
 ln -s "$(pwd)/skill-bazaar/skills" ~/.config/opencode/skills/marketplace
 ```
 
-### Option 2: Configure in opencode.json
-
-Add the marketplace skills path to your `opencode.json` or `opencode.jsonc`:
-
-```jsonc
-{
-  "skills": [
-    "/path/to/skill-bazaar/skills"
-  ]
-}
-```
-
-### Option 3: Symlink individual skills
+### Option 2: Symlink individual skills
 
 ```bash
 ln -s /path/to/skill-bazaar/skills/mikrotik-routeros ~/.config/opencode/skills/mikrotik-routeros

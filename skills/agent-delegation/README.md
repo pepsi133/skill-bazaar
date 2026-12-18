@@ -270,5 +270,5 @@ under the session's `tasks/` directory leaves that file in place.
 - [`herd-delegation`](../herd-delegation/), in this repository: the pane form of this
   protocol, for a unit of work that needs a terminal of its own and an agent that can be asked
   and answered mid-run.
-- `cavecrew`, in this repository's `plugins/caveman`: a subagent-preset chooser. This skill
-  is the protocol for the hand-off, whichever preset receives it.
+- `cavecrew`, in [upstream caveman](https://github.com/JuliusBrussee/caveman): a
+  subagent-preset chooser. This skill is the protocol for the hand-off, whichever preset receives it.

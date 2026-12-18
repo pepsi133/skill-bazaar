@@ -51,8 +51,8 @@ See [skills/README.md](skills/README.md) for the layout and the two-manifest rul
    plugin — each skill installs by name. `scripts/validate-skills.py` enforces both
    directions: a manifest without an entry fails, and an entry without a manifest fails.
 
-6. **Test** the skill with at least one agent (Claude Code, Antigravity, etc.). In Claude
-   Code, load the folder directly and confirm the skill is offered:
+6. **Test** the skill in Claude Code. Load the folder directly and confirm the skill is
+   offered:
 
    ```bash
    claude plugin validate skills/your-skill-name
@@ -147,8 +147,8 @@ served its purpose.
 ## Quality Bar
 
 - Every skill must be **functional** — no stubs or placeholders
-- Every skill must be **tested** with at least one agent
+- Every skill must be **tested** in Claude Code
 - Every skill must have **valid YAML frontmatter** (`name` + `description`)
 - Every `skills/<name>/` must ship a `.claude-plugin/plugin.json` **and** a
   `.claude-plugin/marketplace.json` entry — the validator checks both directions
-- Skills should be **cross-tool compatible** (avoid tool-specific assumptions in core logic)
+- Skills keep **tool-specific assumptions out of the core logic**, so the SKILL.md stays portable
