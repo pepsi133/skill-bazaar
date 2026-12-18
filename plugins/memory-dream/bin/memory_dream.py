@@ -322,7 +322,7 @@ def scan(memdir, remember=None):
     index_text = read_text(index_path) if os.path.isfile(index_path) else ""
     links = index_links(index_text)
     linked = {l["target"] for l in links}
-    files, secret_hits, relative, by_desc = [], [], [], {}
+    files, scan_hits, relative, by_desc = [], [], [], {}
     for name in names:
         path = os.path.join(memdir, name)
         text = read_text(path)
@@ -344,7 +344,7 @@ def scan(memdir, remember=None):
             "in_index": name in linked,
         })
         for kind, lineno in secretscan.scan_text(text):
-            secret_hits.append({"file": name, "kind": kind, "line": lineno})
+            scan_hits.append({"file": name, "kind": kind, "line": lineno})
         for lineno, line in enumerate(text.splitlines(), start=1):
             m = RELATIVE_DATE.search(line)
             if m:
@@ -353,7 +353,7 @@ def scan(memdir, remember=None):
         if desc:
             by_desc.setdefault(desc, []).append(name)
     for kind, lineno in secretscan.scan_text(index_text):
-        secret_hits.append({"file": INDEX, "kind": kind, "line": lineno})
+        scan_hits.append({"file": INDEX, "kind": kind, "line": lineno})
     existing = set(names)
     result = {
         "memory_dir": memdir,
@@ -373,7 +373,7 @@ def scan(memdir, remember=None):
         "broken_index_links": [l for l in links if l["target"].endswith(".md") and l["target"] not in existing],
         "duplicate_descriptions": [v for v in by_desc.values() if len(v) > 1],
         "relative_dates": relative,
-        "secret_hits": secret_hits,
+        "secret_hits": scan_hits,  # kind, file and line only: the scan never returns a value
     }
     if remember:
         result["remember"] = scan_remember(remember)
@@ -413,13 +413,38 @@ def item_text_fields(item):
               "content": item.get("content"), "index_line": item.get("index_line"),
               "target": item.get("target")}
     for key in ("sources", "files"):
-        for i, v in enumerate(item.get(key) or []):
-            fields["%s[%d]" % (key, i)] = v
+        values = item.get(key)
+        if isinstance(values, list):
+            for i, v in enumerate(values):
+                fields["%s[%d]" % (key, i)] = v
     return fields
 
 
-def secret_findings(item):
+def scan_findings(item):
+    """Secret scan hits of an item: field, kind and line. Never the matched text."""
     return secretscan.scan_fields(item_text_fields(item))
+
+
+WITHHELD = "[withheld: secret scan hit]"
+LIST_FIELD = re.compile(r"^(sources|files)\[(\d+)\]$")
+
+
+def withhold(item, hits):
+    """A copy of item with every field that holds a hit replaced by WITHHELD."""
+    item = dict(item)
+    for h in hits:
+        m = LIST_FIELD.match(h["field"])
+        if m:
+            values = list(item[m.group(1)])
+            values[int(m.group(2))] = WITHHELD
+            item[m.group(1)] = values
+        else:
+            item[h["field"]] = WITHHELD
+    base = item.get("base_sha256")
+    if isinstance(base, dict):  # keyed by file name, and a file name can hold a hit
+        item["base_sha256"] = {("%s %d" % (WITHHELD, i) if secretscan.scan_text(k) else k): v
+                               for i, (k, v) in enumerate(base.items())}
+    return item
 
 
 def validate_item(item, memdir):
@@ -429,7 +454,7 @@ def validate_item(item, memdir):
         return ["item is not an object"]
     op = item.get("op")
     if op not in OPS:
-        return ["op must be one of %s, not %r" % ("/".join(OPS), op)]
+        return ["op must be one of %s" % "/".join(OPS)]
     title = item.get("title")
     if not isinstance(title, str) or not title.strip() or "\n" in title:
         errs.append("title must be one non-empty line")
@@ -554,6 +579,10 @@ def render(memdir, payload):
     problems, items = [], []
     for n, raw in enumerate(payload["items"], start=1):
         errs = validate_item(raw, memdir)
+        hits = scan_findings(raw) if errs and isinstance(raw, dict) else []
+        if hits:  # the structural messages quote file names, which can hold the hit
+            errs = ["secret scan: " + ", ".join(
+                "%s in %s line %d" % (h["kind"], h["field"], h["line"]) for h in hits)]
         if errs:
             problems.append("item %d: %s" % (n, "; ".join(errs)))
             continue
@@ -600,14 +629,10 @@ def render(memdir, payload):
     if not items:
         out += ["No clean-up to propose.", ""]
     for item in items:
-        hits = secret_findings(item)
+        hits = scan_findings(item)
         if hits:
             # Withhold every field that holds a hit, so the proposal never copies a secret.
-            item = dict(item)
-            for h in hits:
-                field = h["field"]
-                if field in ("title", "rationale", "content", "index_line"):
-                    item[field] = "[withheld: secret scan hit]"
+            item = withhold(item, hits)
         out += ["### %s · %s · %s" % (item["id"], item["op"], item["title"]), ""]
         if hits:
             blocked += 1
@@ -781,6 +806,12 @@ def index_add(memdir, target, line):
 
 def check_item(item, memdir):
     """Everything that must hold right before an item is applied. Returns (status, reason)."""
+    if isinstance(item, dict):
+        # Scan before the structural check: its messages quote file names from the item.
+        hits = scan_findings(item)
+        if hits:
+            return "blocked", "secret scan: " + ", ".join(
+                "%s in %s line %d" % (h["kind"], h["field"], h["line"]) for h in hits)
     errs = validate_item(item, memdir)
     if errs:
         return "failed", "; ".join(errs)
@@ -790,10 +821,6 @@ def check_item(item, memdir):
     for name in touched_files(item):
         if base.get(name) != sha256_file(os.path.join(memdir, name)):
             return "failed", "%s changed since the proposal was written" % name
-    hits = secret_findings(item)
-    if hits:
-        return "blocked", "secret scan: " + ", ".join(
-            "%s in %s line %d" % (h["kind"], h["field"], h["line"]) for h in hits)
     return "ok", ""
 
 
