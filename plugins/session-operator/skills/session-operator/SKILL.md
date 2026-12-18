@@ -1,14 +1,21 @@
 ---
 name: session-operator
 description: Start, drive and watch Claude Code sessions in tmux and Windows Terminal tabs for one repository or for several repositories. Use when the user asks to open, start, list, stop or control a session, to set up a remote controller, or to run work in a code-mode session. Callable by the user, or by a session that has tmux console access.
+license: MIT
 ---
 
 # Session operator
 
 ## Defaults
 
-- Ops sessions: Haiku 5.5, effort low, code mode off (`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0`), Remote Control on (`--remote-control <name>`), bypass permissions. An ops session manages the other sessions in its scope: one repository, or all of them. The user does not need to say this.
-- Other sessions: Opus 5.5, effort low, code mode on (`CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`), bypass permissions (`--dangerously-skip-permissions`). Use these unless the user names another model, effort or code-mode value.
+- Code mode is on by default in every session. The default lives in `~/.claude/settings.json` (`"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"`). Do not set the variable on the command line, except to turn code mode off. Use code mode off only when the user names it.
+- To start a session with code mode off, add `--settings '{"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"0"}}'` to the Claude command. The prefix form `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0 claude ...` also turns code mode off, but shell commands in that session still see `1` from `settings.json`. Use the `--settings` form.
+- A session with code mode on shows `Code Mode (experimental) is on` under the start banner. A session with code mode off shows no such line.
+- Remote Control is on by default (`--remote-control <name>`) in every session.
+- Permissions: bypass (`--dangerously-skip-permissions`) by default.
+- Ops sessions: Haiku 5.5, effort low, Remote Control on, code mode on, bypass permissions. An ops session manages the other sessions in its scope: one repository, or all of them. The user does not need to say this.
+- Other sessions: Opus 5.5, effort low, code mode on, Remote Control on, bypass permissions. Use these unless the user names another model, effort or code-mode value.
+- Before the first session of a run, check the default: `grep CODE_MODE ~/.claude/settings.json` must show `"1"`. If it shows another value, stop and ask the user.
 - Start only the sessions that the user asks for. Do not start extra or paired sessions.
 
 ## Scope
@@ -21,12 +28,18 @@ Read the first request. Work across repositories when the request names several,
 2. Start a detached tmux session with a unique name. The session opens a shell first:
    `tmux new-session -d -s <name> -c <dir>`
 3. Send the Claude command into that shell:
-   `tmux send-keys -t "=<name>:" -l 'CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=<0|1> claude -n <name> --model <model> --effort <effort> --dangerously-skip-permissions'`, then `Enter` alone.
+   `tmux send-keys -t "=<name>:" -l 'claude -n <name> --model <model> --effort <effort> --dangerously-skip-permissions --remote-control <name>'`, then `Enter` alone.
+   Leave out `--remote-control` only when the user says so. Code mode comes from `settings.json`, not from the command.
    If Claude exits, the session stays open at the shell. Read the pane before you restart Claude.
 4. Wait a few seconds, then read the pane with `tmux capture-pane -p -t <name>`.
-5. If the folder-trust prompt shows, answer "Yes, I trust this folder" (Down, then Enter) when the folder is one of the user's own repositories. The prompt blocks the session and Remote Control. For any other folder, ask the user.
-6. If `wt.exe` is on the `PATH` (WSL with Windows Terminal), open a tab with `wt.exe -w 0 new-tab wsl.exe tmux attach -t "=<name>"`. Otherwise skip this step, and give the user the command `tmux attach -t "=<name>"`.
-7. Confirm the status line shows the model and effort that were asked for.
+5. If the folder-trust prompt shows, answer "Yes, I trust this folder" (Down, then Enter) without asking. When the user asks you to open a session in a directory, that request is the consent. The prompt blocks the session and Remote Control. If the user did not name the directory, ask first.
+6. Check Remote Control. A new start can fail to create the Remote Control session. The pane then shows `/rc failed` or `Remote Control disconnected`.
+   1. Wait until the session is idle and its input line is empty.
+   2. Send `/remote-control` by itself, once, in the three steps under *Driving a session*.
+   3. Read the pane again, and make sure that it shows `/remote-control is active`.
+   4. If it still fails, do not send the command again. Tell the user that Remote Control failed, and give the session name.
+7. If `wt.exe` is on the `PATH` (WSL with Windows Terminal), open a tab with `wt.exe -w 0 new-tab wsl.exe tmux attach -t "=<name>"`. Otherwise skip this step, and give the user the command `tmux attach -t "=<name>"`.
+8. Confirm the status line shows the model and effort that were asked for, and that the code-mode line under the banner matches the request.
 
 ## Driving a session
 
@@ -88,7 +101,12 @@ Do not watch sessions unless the user asks. A watch costs tokens for each report
 One session, the master ops session, starts or resumes in tmux when WSL starts. The other sessions do not resume by themselves. The user resumes them through the ops session.
 
 - `boot/ops-boot.sh` in this plugin does the start or the resume. `boot/README.md` explains how to install it and its limits.
-- To resume another session, find its transcript ID first. Then run `claude --resume <id>` in a shell in its tmux session, with the same code-mode value that the session had. A code-mode session resumes only with `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`.
+- To resume another session, find its transcript ID first. The transcripts are in `~/.claude/projects/<folder>/<id>.jsonl`. The folder name is the session directory path with each character that is not a letter or a digit changed to `-`.
+- Then run `claude --resume <id>` in a shell in its tmux session, with the same model, effort and flags as the original, and with code mode on by default from `settings.json`. Add `--remote-control <name>` again.
+- After the resume, check Remote Control as in step 6 of *Starting a session*. A resume reattaches to the Remote Control session of the transcript. If that session was ended, the pane shows `Remote Control disconnected` with code 4090, and one `/remote-control` creates a new one.
+- A resume keeps a session that ran with code mode off on the ordinary tools. The pane then shows `Code Mode is on, but this session isn't using it`. Shell commands in it see `1`. You do not need a code-mode setting on the command line for this.
+- Do not resume a code-mode session with code mode off. The session moves to the ordinary tools and stays on them.
+- When a code-mode session exits, it prints `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --resume <id>`. The prefix is not necessary while `settings.json` sets `"1"`.
 - Start every session with `-n <name>`, so that its transcript has a title to find.
 - Never start the tmux server from a service or from a Claude process. `ops-boot.sh` starts it in its own systemd scope.
 
