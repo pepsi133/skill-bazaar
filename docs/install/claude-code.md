@@ -47,6 +47,12 @@ claude plugin install korad-ka3305p@skill-bazaar      # Drive a Korad KA3305P po
 The same commands are available as slash commands inside a session
 (`/plugin marketplace add …`, `/plugin install …`).
 
+Verified with Claude Code 2.1.352 from an empty home directory: `claude plugin marketplace add`
+in both forms (GitHub `owner/repo` and a local path), then `claude plugin install` of every
+entry. CI repeats the local-path form on each pull request
+([`claude-plugin.yml`](../../.github/workflows/claude-plugin.yml)). Options 1 and 2 are not
+verified.
+
 The authoritative list of what is on offer is
 [`.claude-plugin/marketplace.json`](../../.claude-plugin/marketplace.json).
 `claude plugin marketplace list` shows the marketplaces you have configured, and

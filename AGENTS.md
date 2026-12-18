@@ -177,6 +177,10 @@ roadmap/{backlog,in-progress,done}/  — Idea tracking (kanban-style)
   anything else. It prints `path: message` for every problem it finds — the same check CI runs on
   every PR and push to `main` (`.github/workflows/validate-skills.yml`). It reads structure
   only: prose quality and the skill's actual behaviour are yours to test.
+- Security scanning runs in separate workflows (`security.yml`, `claude-plugin.yml`,
+  `scorecard.yml`). [SECURITY.md](SECURITY.md) lists each layer and what it does not cover.
+  Locally, run `python3 scripts/check-skill-trees.py`: CI rejects test, build and package
+  files inside a skill tree.
 
 ## Repo hygiene — this repo is public
 

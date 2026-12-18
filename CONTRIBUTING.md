@@ -27,7 +27,8 @@ See [skills/README.md](skills/README.md) for the layout and the two-manifest rul
 3. **Optional:** Add supporting files:
    - `references/` — docs the skill reads while it runs. Roadmap material for the skill
      (evidence logs, measurements, open decisions) goes to `roadmap/`, not here
-   - `scripts/` — helper scripts (include `requirements.txt` if Python)
+   - `scripts/` — helper scripts (include `requirements.txt` if Python). No test,
+     build or package files inside the skill: CI rejects them, see [SECURITY.md](SECURITY.md)
    - `assets/` — images, templates, or other resources
 
 4. **Edit `skills/your-skill-name/.claude-plugin/plugin.json`** — the template ships it with

@@ -1,0 +1,42 @@
+# Dependabot version updates. Security updates are on in the repository
+# settings and need no entry here. Every ecosystem below holds only CI tooling:
+# no skill or plugin in this repo ships a dependency manifest today. Add an
+# entry here when one does.
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: chore
+      include: scope
+
+  - package-ecosystem: pip
+    directories:
+      - /.github/ci-deps/bandit
+      - /.github/ci-deps/shellcheck
+      - /.github/ci-deps/skill-scanner
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+
+  - package-ecosystem: npm
+    directory: /.github/ci-deps/claude-cli
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
