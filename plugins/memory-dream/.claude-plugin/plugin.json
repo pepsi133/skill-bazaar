@@ -1,0 +1,8 @@
+{
+  "name": "memory-dream",
+  "description": "Propose clean-ups of a Claude Code memory folder as a Markdown checklist (merge, rewrite, archive; never delete), then apply only the ticked items after a full snapshot. A deterministic offline secret scan blocks any item that holds a secret. No network.",
+  "version": "0.1.0",
+  "author": { "name": "pepsi133", "url": "https://github.com/pepsi133" },
+  "license": "MIT",
+  "keywords": ["memory", "auto-memory", "consolidation", "dream", "secret-scan"]
+}

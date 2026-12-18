@@ -79,6 +79,11 @@
       "name": "headed-browser-listings",
       "source": "./skills/headed-browser-listings",
       "description": "Read prices and offer details from marketplace and shop pages that block headless or automated browsers by driving a visible Chromium with a persistent Playwright profile, and record only data seen on opened offer pages."
+    },
+    {
+      "name": "memory-dream",
+      "source": "./plugins/memory-dream",
+      "description": "Propose clean-ups of a Claude Code memory folder as a Markdown checklist (merge, rewrite, archive; never delete), then apply only the ticked items after a full snapshot. A deterministic offline secret scan blocks any item that holds a secret. No network."
     }
   ]
 }
