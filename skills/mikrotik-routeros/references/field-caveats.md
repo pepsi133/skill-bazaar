@@ -1,6 +1,7 @@
 # Field-Tested Caveats
 
-Gotchas confirmed on devices (RouterOS 7.23.x, ARM64 cAP ax and ARM wAP ax), by
+Gotchas confirmed on devices (RouterOS 7.23.x, ARM64 cAP ax and ARM wAP ax, and
+RouterOS 7.24.x on wired routers), by
 real errors, or from docs that do not state them in one place. Grep for the
 topic you need. Do not read this file end to end.
 
@@ -12,7 +13,8 @@ topic you need. Do not read this file end to end.
   `/system/logging/add topics=wifi` fails: *"input does not match any value of
   topic"*. Use `topics=wireless` or `topics=caps` (or both) instead.
 - Logging **action names must be alphanumeric only** — no hyphens. `mem-wifi-test`
-  fails; `memwifitest` works.
+  fails; `memwifitest` works. Underscores fail too: `mem_wifi_test` is
+  rejected. Use letters and digits only.
 
 ## Unsetting a dynamically-echoed property
 
@@ -28,19 +30,45 @@ topic you need. Do not read this file end to end.
 
 ## CAPsMAN v7 datapath model (CAP side)
 
-Confirmed working model for a CAP under centralized CAPsMAN v7 management:
+Applies to the `wifi` menu (`/interface/wifi`) with
+`traffic-processing=on-cap`, the default. Sources:
+[WiFi CAPsMAN](https://manual.mikrotik.com/docs/wireless/wifi/capsman/)
+("What runs where", "Where client traffic is forwarded"), the `vlan-id` row
+of [/interface/wifi/datapath](https://manual.mikrotik.com/docs/cli-reference/interface/wifi/datapath/),
+and [Wi-Fi for an office with CAPsMAN](https://manual.mikrotik.com/docs/wireless/wifi/capsman/office-network/).
 
-- A **plain (non-VLAN-filtering) bridge** on the CAP.
-- A **local `capdp` wifi-datapath** created on the CAP itself, `bridge=<that
-  plain bridge>`.
-- `/interface/wifi/cap set ... slaves-datapath=capdp`.
-- `configuration.manager=capsman` set on the physical wifi interfaces.
+On every CAP:
 
-Two defects that look plausible but don't work:
-- A **vlan-filtering bridge** on the CAP side — CAPsMAN does not support this
-  for the CAP datapath.
-- Omitting `configuration.manager=capsman` on the physical interface — it
-  silently stays un-managed by CAPsMAN (no error, just doesn't join).
+- Set `configuration.manager=capsman` on the CAP's own wifi interfaces, in
+  `/interface/wifi`. Do not send it from CAPsMAN. Field observation: without
+  it, the interface stays unmanaged and RouterOS shows no error.
+
+The VLAN model depends on the package of the CAP:
+
+- **`wifi-qcom`** (`wifi-mediatek` CAPs follow the same model): CAP mode
+  sets the datapath `capdp` (`bridge=bridgeLocal`) on the radios and
+  `slaves-datapath=capdp` in `/interface/wifi/cap`. Put `vlan-id` in the
+  datapath on CAPsMAN. The CAP tags the client traffic with that VLAN and needs
+  no VLAN configuration of its own. The tagged frames reach every port of the
+  CAP bridge. If the CAP bridge has `vlan-filtering=yes`, add the VLANs to
+  `/interface/bridge/vlan`
+  ([Per-device passphrases and VLANs on one SSID](https://manual.mikrotik.com/docs/wireless/wifi/configuring-ppsk/),
+  "Before you begin").
+- **`wifi-qcom-ac`**: these CAPs do not accept `vlan-id` from CAPsMAN. The
+  interface shows `vlan-id configured, but interface does not support
+  assigning vlans`. On the CAP, remove the CAP-mode datapath (`!datapath` on
+  the radios, `!slaves-datapath`) and set `slaves-static=yes` in
+  `/interface/wifi/cap`. Then add each wifi interface as a bridge port with
+  its own `pvid`, send the VLANs tagged on the uplink port, and set
+  `vlan-filtering=yes` on the bridge last.
+
+A `vlan-filtering=yes` bridge on the CAP is therefore supported with both
+packages. For `wifi-qcom-ac` CAPs it is the documented way to put clients in
+VLANs.
+
+The `wireless` package uses a different CAPsMAN (`/caps-man`), see
+[CAPsMAN for the wireless package](https://manual.mikrotik.com/docs/wireless/abgn/capsman/).
+This section does not apply to it.
 
 ## 802.11r FT (fast transition)
 
@@ -123,6 +151,51 @@ get cut off.
 - Rule of thumb: **multi-line or continuation-using change-sets** -> upload +
   `/import`. **Ad-hoc single commands** (reads, quick verifies) -> direct exec
   is fine.
+- `/ip route check <address>` is interactive. Over a non-interactive SSH exec
+  channel it never returns, and the session hangs. Seen on RouterOS 7.24.1.
+  Read the routing decision from `/ip route print detail` instead. The
+  `immediate-gw` field of the active route that matches the address gives the
+  next hop and the interface.
+
+## SSH login: password and key policy
+
+Seen on RouterOS 7.24.1.
+
+- `/ip ssh password-authentication` defaults to `yes-if-no-key`. With this
+  value, password login stops for a user as soon as that user has an imported
+  SSH key. Other users keep password login. An agent that imports a key for an
+  account and then tries the password for the same account gets a refusal.
+- Setting `password-authentication=no` globally locks every account that has
+  no key out of SSH. Import a key for each account that needs SSH before you
+  change this value.
+- Import a key with `/user ssh-keys import public-key-file=<file> user=<user>`.
+  The upload of the key file needs a user with the `ftp` policy.
+- An account can refuse a correct password over SSH while WinBox, on a password
+  change, reports "new password is the same as old one". Key login for the same
+  account still works. Setting the password again in WinBox cleared the
+  refusal. The probable cause is an expired-password flag that forces a change
+  at the next interactive login. This cause is not verified. When SSH refuses a
+  password that you know is correct, log in once through WinBox before you
+  debug the SSH service.
+
+## RouterOS 7.24 syntax changes
+
+Lines that worked on 7.23 and earlier fail on 7.24.1 with a syntax or value
+error:
+
+- `/ip ssh set allow-none-crypto=...` fails. 7.24 removed the property.
+  Remove the parameter from the script.
+- `/ip cloud set ddns-enabled=no` was rejected once on 7.24.1. The error text
+  and the accepted values were not recorded. Before you write a value, list the
+  accepted values on the target device with `/ip cloud set ddns-enabled=?`.
+
+## CAPsMAN access-list edits on a live network
+
+- Editing a live CAPsMAN access-list entry disconnects only the client that the
+  entry matches, for about one second, while it reconnects. Other clients stay
+  associated. Seen on RouterOS 7.24.1. An access-list change on a live network
+  does not need a maintenance window for the whole SSID. Tell the user of the
+  matched device to expect a short drop.
 
 ## Scripting: `:pick` with `start==end` returns `nil`, not `""`
 
