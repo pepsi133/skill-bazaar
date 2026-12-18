@@ -10,6 +10,7 @@ description: >-
   feature is configured (CAPsMAN, bridge VLAN filtering, firewall, NAT, WireGuard,
   queues). Do not use for a passing mention of MikroTik with no configuration
   task, for buying advice, or for non-MikroTik gear. Assumes RouterOS 7.20+.
+license: MIT
 ---
 
 # MikroTik RouterOS Network Engineer

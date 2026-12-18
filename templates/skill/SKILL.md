@@ -8,6 +8,12 @@ description: >-
   A clear, detailed description of what this skill does and when an agent
   should activate it. Include specific trigger conditions — keywords, task
   types, or user intent patterns that signal this skill is relevant.
+# license: optional. This repository uses MIT for first-party skills.
+# license: MIT
+# compatibility: optional. The agent tools the skill is written for, space-separated.
+# compatibility: claude-code
+# allowed-tools: optional. The tools the skill may use without a permission prompt.
+# allowed-tools: Read Grep
 ---
 
 # Skill Title

@@ -8,6 +8,7 @@ description: >-
   agent can be asked and answered. Use before reporting pane work as finished and before reusing a
   pane agent. Do not use it for a one-line fix, for plain file search, or for the herd machinery
   of herd-forge. Requires the herdr CLI and HERDR_ENV=1.
+license: MIT
 ---
 
 # Herd delegation

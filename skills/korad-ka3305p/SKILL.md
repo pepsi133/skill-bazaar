@@ -1,6 +1,7 @@
 ---
 name: korad-ka3305p
 description: Drive a Korad KA3305P bench power supply through the korad CLI (daemon, read-back on every write, voltage/current guard). Use it to set a voltage or a current limit, to power a target board, to log V/I to CSV, to set or check the guard (the voltage/current limit for a time window), or for any "turn the supply on/off" request on a KA3305P. Do not use it for other power supply models. Needs Linux and the korad tool from the iot-lab repository.
+license: MIT
 ---
 
 # Korad KA3305P: the korad tool

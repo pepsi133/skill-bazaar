@@ -10,6 +10,7 @@ description: >-
   reporting any work that touched a safety-critical path as finished, and before reusing an
   agent for a further task. Not a subagent-preset chooser like cavecrew,
   and not for background shell commands or plain subagent search.
+license: MIT
 ---
 
 # Agent delegation

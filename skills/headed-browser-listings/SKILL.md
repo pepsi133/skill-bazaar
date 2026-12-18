@@ -1,6 +1,7 @@
 ---
 name: headed-browser-listings
 description: Read prices and offer details from marketplace and shop pages that block headless or automated browsers (Allegro, OLX, Ceneo, Amazon.de and similar) by driving a visible (headed) Chromium with a persistent Playwright profile, and record only data seen on opened offer pages. Use when fetch, curl, WebFetch or the Playwright MCP gets a 403, a captcha or a bot page, when current listing prices or used-item listings are needed, or when the Playwright MCP browser profile is locked by another agent.
+license: MIT
 ---
 
 # Headed browser listings
@@ -79,8 +80,8 @@ size, used or for-parts items mixed in). So:
 
 Use this only when the visible desktop browser is blocked and an Android phone with USB
 debugging is available. Many machines have none: then ask the human to solve the block.
-In one session Allegro blocked the desktop browser but served the same offers to the
-phone's Chrome on the same Wi-Fi.
+A site that blocks the desktop browser can still serve the same offers to the phone's
+Chrome on the same Wi-Fi; Allegro has done so.
 
 1. Attach the phone (`adb devices` must list it). On WSL, attach it from Windows with
    `usbipd.exe attach --wsl --busid <busid>`.
