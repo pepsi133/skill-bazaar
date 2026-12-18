@@ -183,6 +183,15 @@ live list, matching the prefix <herd>- with its hyphen. Write one line per pane 
 <herd>/steward/SWEEP.md: agent, state, ctx NN%, PARKED or CLIMBING, ask:<overseer>.
 CEILING: ctx <NN>%.
 
+BLOCKED: a pane stopped at a dialog looks like a pane that thinks. Watching for it is your
+standing duty. Run `herdr agent wait <worker> --until idle --until done --until blocked`
+in the background on every worker of the roster, so the wake arrives as a completion.
+One `--until` replaces the default, so pass all three. Arm it when a worker starts or takes new work, and arm it again after each
+wake. On a wake to blocked, read the pane with --source visible. Clear a dialog that
+matches the worker's brief, for example a write inside its WRITE TO, with the keys that
+common/herdr-traps.md gives. Clear nothing else. Escalate any other dialog to the
+overseer of its lane, with the pane reading.
+
 TURNOVER: propose each candidate to the overseer of its lane, with the reason and the
 reading. The overseer decides. After a yes, run the close test and then the turnover,
 both from running-a-herd.md.
@@ -194,6 +203,7 @@ NAMES: keep the pane label, the Herdr agent name and the session name of every p
 step. They are three different names.
 
 YOU TYPE into another pane exactly two things: /rename <name> and /compact <short text>.
+You also send the keys that clear a dialog under BLOCKED.
 Everything else you send goes through herdr agent prompt, from a file.
 ```
 
