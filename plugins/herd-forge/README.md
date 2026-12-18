@@ -13,7 +13,8 @@ human can watch the same pane while an agent drives it.
 More follows from that, and the skill covers each:
 
 - A Claude pane started with `--dangerously-skip-permissions`, so an unattended herd does
-  not stop on the first prompt.
+  not stop on the first prompt. The forge reads the pane once and confirms the model and
+  the permission mode before the pane gets any work.
 - A pane per agent program: Claude in one, Codex or Copilot or Gemini in the next, pointed
   at one goal.
 - A model and effort choice per role. Judgment work on `fable` or `opus --effort low`. Bulk

@@ -8,6 +8,7 @@ description: >-
   turned over or compacted, or the operator wants a herd report. Covers the forge
   sequence, a model per role, mixed CLI agents, the liaison, the steward, turnover, the
   close test, and the measured traps. Requires `herdr` and `HERDR_ENV=1`.
+license: MIT
 ---
 
 # herd-forge
@@ -65,7 +66,7 @@ them. `herd-delegation` records that the flag binds one session only.
 | overseer, reviewer, design, synthesis, a judgment call | `-- --model fable` or `-- --model opus --effort low` | A strong model at low effort beats a weaker model at high effort on work that turns on judgment |
 | liaison | `-- --model opus --effort medium` | It speaks for the herd to the operator. A report is a measurement that carries its name |
 | steward | `-- --model sonnet --effort low` | It reads panes and writes one line per pane. The cheapest thing that does that well |
-| bulk reads, extraction, transcription, mechanical edits, file sweeps | `-- --model sonnet --effort high` | The work is grunt work. Throughput is the binding constraint |
+| bulk reads, extraction, transcription, mechanical edits, file sweeps | `-- --model sonnet --effort high` | The work is grunt work. Throughput is the binding constraint. Research, a security review, an audit, or any task whose value is in what it notices is not grunt work, even when it reads as a sweep. There a missed finding costs more than the tokens, so the overseer picks the strong model of the first row |
 
 Record the model of each agent in `common/IDENTITY.md`, because a result reads differently
 when you know which model produced it.
@@ -88,20 +89,31 @@ Work through these one at a time. Do not batch them.
    write to `common/` and `reports/`. Skip the steward for a herd with one worker.
 5. Name the tab and the pane for the role after the agent starts, with `herdr tab rename`
    and `herdr pane rename`.
-6. Write the row for that agent into `common/IDENTITY.md` at once: agent name, pane, tab,
+6. Confirm the start before the agent gets any work. When the agent shows its prompt, read
+   the pane once with `herdr pane read <pane_id> --source visible`. On the status line of a
+   Claude pane, find the model you started it with and the permission mode that
+   `common/config` records for it. A bypassed Claude pane shows `bypass permissions on`.
+   This text belongs to Claude Code and can change between versions, so accept a plain
+   equivalent of the same meaning. When you cannot find the model or the mode, stop. Do not
+   dispatch the brief and do not assume that the flag took. Report to the operator what the
+   pane shows, and wait. A pane without the flag stops at its first permission prompt, and
+   a pane at a prompt looks the same as a pane that thinks.
+7. Write the row for that agent into `common/IDENTITY.md` at once: agent name, pane, tab,
    role, model, session id, and a compaction count of 0. `herdr agent get` reports the
    mapping only while the agent runs.
-7. Write one brief file per agent. Dispatch it with
+8. Write one brief file per agent. Dispatch it with
    `herdr agent prompt <name> "$(cat <path>)"`. A `timeout` error on a long task means the
    prompt landed. Check `herdr agent get <name>` for `working`, and do not send it again.
-8. Commit the tree.
+9. Commit the tree.
 
-**The forge is done when all four hold.** Check them, not that you reached step 8.
+**The forge is done when all five hold.** Check them, not that you reached step 9.
 
 - `common/config` and `CHARTER.md` are committed, and the charter states the stopping
   condition in words somebody else can test.
 - `common/IDENTITY.md` holds one row per agent, and every row names a live pane. The rows
   include the overseer, the liaison, and the steward unless the herd has one worker.
+- Every agent passed step 6: its pane showed the planned model and permission mode before
+  its brief went out, and its row in `common/IDENTITY.md` names that model.
 - Every agent directory holds the brief that agent was dispatched.
 - `herdr agent get` reports `working` or `idle` for every agent in the map, and no agent
   reports `blocked`.
@@ -148,7 +160,8 @@ Two consequences follow, and both go word for word into every brief you write:
 - The hard limits the agent has, named one by one. Those are the directories it writes
   to, the hosts it reaches, and the repositories it reads without writing.
 
-With the prompt gone, the written limit is the only control left, so write it.
+With the prompt gone, the written limit is the only control left, so write it. Step 6 of
+the forge sequence confirms that the flag took.
 `--allow-dangerously-skip-permissions` offers the mode without turning it on.
 `--permission-mode acceptEdits` passes file edits and asks for everything else.
 
@@ -278,4 +291,7 @@ These parts are Claude Code specific:
 - The steward types two slash commands into a Claude pane: `/rename`, which sets the
   session name, and `/compact`. For another agent kind, use its own commands, or keep the
   Herdr names in step and skip the session name.
+- Step 6 of the forge sequence reads the Claude Code status line, and the text
+  `bypass permissions on` comes from it. For another agent kind, read the model and the
+  permission mode from what that program shows, and stop and report when it shows neither.
 - `reference/herdr-traps.md` marks its Claude-only sections in their headings.
