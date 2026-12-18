@@ -7,6 +7,7 @@ description: >-
   as a clean zero: denominators that symlinks inflate, a grep that is a shell function,
   positive and discrimination controls, indirect references that defeat a direct search,
   the backward window for a register load, and addresses that shift between versions.
+license: MIT
 ---
 
 # static-analysis-controls
@@ -66,6 +67,16 @@ not broken. It found every instance of what it looked for, and it looked for too
 The control confirmed the pattern, and nobody tested the list. When a rule names a
 class rather than a string, write the control from an independent statement of the class,
 or have a second party build the list without seeing yours.
+
+**A denylist guard is a positive control for the listed values only.** A repository
+hygiene guard that fails on a list of known identifiers proves that those values are
+absent. It says nothing about a value of the same shape that nobody listed. A real device
+serial copied from live output into a test fixture passes the guard until somebody adds
+it to the list, and the green run reads as a clean sweep. Before a push, also sweep all
+history by shape: 32-hex serials, GUIDs, device instance-ID tails, and addresses outside
+the documentation ranges `192.0.2.0/24`, `198.51.100.0/24` and `203.0.113.0/24`. When you
+copy a fixture from live output, add its identifiers to the denylist or replace them with
+fabricated values.
 
 **A control run later is a different pass and does not validate the earlier one.**
 
@@ -197,4 +208,5 @@ case. Open it when the corpus is executables, libraries, firmware, or bytecode.
 - [ ] A discrimination control where the instrument scores, grades or classifies
 - [ ] The tree confirmed static since the denominator was derived
 - [ ] Exit status read separately from output
+- [ ] A denylist guard paired with a sweep by shape over all history
 - [ ] Every quantity stated twice in the document checked against itself
