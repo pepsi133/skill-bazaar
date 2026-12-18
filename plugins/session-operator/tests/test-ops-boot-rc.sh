@@ -66,7 +66,7 @@ pass=0; fail=0
 run() {
   local name="$1" out sends slept
   out="$(PATH="$bin:$PATH" OPS_CONF=/nonexistent OPS_DIR="$work" CLAUDE_CONFIG_DIR="$work/cc" \
-    OPS_TRUST=0 OPS_PROMPT_FILE= bash "$boot" 2>&1)" || { echo "FAIL $name: exit $?"; echo "$out"; fail=$((fail + 1)); return; }
+    OPS_TRUST=0 OPS_PROMPT_FILE='' bash "$boot" 2>&1)" || { echo "FAIL $name: exit $?"; echo "$out"; fail=$((fail + 1)); return; }
   sends="$(grep -cx -- '-l /remote-control' "$FAKE/keys" || true)"
   slept="$(awk '{s += $1} END {print s + 0}' "$FAKE/slept")"
   if grep -q -- "$EXPECT_LOG" <<<"$out" && [ "$sends" = "$EXPECT_RC" ] && awk -v s="$slept" 'BEGIN {exit !(s <= 70)}'; then

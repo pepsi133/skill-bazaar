@@ -118,13 +118,13 @@ tm send-keys -t "=$OPS_NAME:" Enter
 answer_trust() {
   [ "${OPS_TRUST:-1}" = "1" ] || return 0
   for _ in $(seq 10); do
-    if tm capture-pane -p -t "=$OPS_NAME:" | grep -q 'Yes, I trust this folder'; then
+    if grep -q 'Yes, I trust this folder' <<<"$(tm capture-pane -p -t "=$OPS_NAME:")"; then
       log "folder-trust prompt open: answering Yes for $OPS_DIR"
       tm send-keys -t "=$OPS_NAME:" Down
       sleep 0.5
       tm send-keys -t "=$OPS_NAME:" Enter
       sleep 2
-      if tm capture-pane -p -t "=$OPS_NAME:" | grep -q 'Yes, I trust this folder'; then
+      if grep -q 'Yes, I trust this folder' <<<"$(tm capture-pane -p -t "=$OPS_NAME:")"; then
         log "WARNING: the folder-trust prompt is still open in $OPS_NAME. Answer it in the pane."
       fi
       return 0
