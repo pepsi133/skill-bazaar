@@ -184,9 +184,11 @@ reasons:
 - A Bash edit bypassed it, so it never enforced the rule. It only added a prompt that taught
   the habit of answering yes.
 
-The rule stays in `SKILL.md` as prose, where it applies in every harness. The decision record
-for the original hook is in
-[`roadmap/done/agent-delegation-gate-and-toolset-check.md`](../../roadmap/done/agent-delegation-gate-and-toolset-check.md).
+While it shipped, the hook worked as designed in live probes on Claude Code 2.1.269, in
+accept-edits mode and in auto mode. One file in a turn raised no ask. A second distinct file
+in the same turn raised one ask, and a third stayed silent. A general-purpose subagent wrote
+two files with no ask. The removal is about where the ask lands, not about a fault in the
+trigger. The rule stays in `SKILL.md` as prose, where it applies in every harness.
 
 **An adversarial review before the work is called finished.** An author is the worst judge of
 its own work, so a second agent is briefed to break it rather than to confirm it. The duty
@@ -220,12 +222,14 @@ transcript afterwards.
 ## Harness facts
 
 Facts about the tools, as observed. Harnesses change, so re-measure before you rely on one.
-The measured runs behind them, with counts and versions, are in
-[`roadmap/done/agent-delegation-relay-pause-resume.md`](../../roadmap/done/agent-delegation-relay-pause-resume.md)
-and
-[`roadmap/done/agent-delegation-gate-and-toolset-check.md`](../../roadmap/done/agent-delegation-gate-and-toolset-check.md).
-Not measured: agent teams, unattended parents, a resume after a session restart or a
-compaction, other harnesses.
+The relay and resume facts come from a run of three subagents and five resumes, with
+foreground `Agent` calls on a Cowork session: two general-purpose subagents and one
+`cavecrew-builder`. Each subagent got a task with one open decision. Afterwards every
+expected file was on disk with the expected content, and no subagent guessed the open
+decision. The background spawn fact comes from an earlier run on the Claude Code CLI. The
+hook facts come from Claude Code 2.1.269.
+Not measured: a background spawn on Cowork, agent teams, unattended parents, a resume after a
+session restart or a compaction, other harnesses.
 
 - **No channel to the human.** A background subagent's tool list holds no tool for asking
   the human, and a tool search for one returns nothing.
@@ -238,7 +242,8 @@ compaction, other harnesses.
 - **Foreground spawn, Cowork.** The `Agent` call blocks the parent. The subagent's send
   returns "Message queued for the main conversation's next turn", and the message arrives
   attached to the parent's tool result alongside the subagent's report. A subagent that
-  sleeps in a loop after the send receives nothing during the loop.
+  sleeps in a loop after the send receives nothing during the loop (six sleeps of 20 seconds,
+  134 seconds of wall time). The answer arrives only on resume, as a new user-turn message.
 - **Resume.** `SendMessage` to a returned agent's ID resumes it from its transcript, blocks
   until it finishes, and returns its new report in the same tool result. The resumed agent
   recalls its earlier file contents and tool results without re-reading them (verified from

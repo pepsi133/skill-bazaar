@@ -9,6 +9,7 @@ description: >-
   switching mains (the ADU218 carries primary insulation only), or for glitch injection. Needs
   Linux, the `adu` tool, and a wiring map that the operator supplies: a channel with no row in
   that map is refused, and this skill never guesses which channel feeds which board.
+license: MIT
 ---
 
 # Ontrak ADU218: the adu tool

@@ -7,6 +7,7 @@ description: >-
   where a wrong answer costs more than a slow one: evidence labels, absence controls, the
   freeze and review gate with its four verdicts, checker independence, and a rule budget
   that stops the method from eating the work.
+license: MIT
 ---
 
 # herd-rigor
