@@ -147,14 +147,14 @@ class TestBadge(TempHome):
 
     def test_badge_shows_both_windows(self):
         out = self.badge_for(live(23.5, 41.2))
-        self.assertRegex(out, r"^ \[5h 24% >\d\d:\d\d \| 7d 41% >\w{3} \d\d:\d\d\]$")
+        self.assertRegex(out, r"^ \[5h 24% >(?:\w{3} )?\d\d:\d\d \| 7d 41% >\w{3} \d\d:\d\d\]$")
 
     def test_badge_is_ascii_unless_unicode_is_opted_in(self):
         """↻ and ⏸ are ambiguous-width; some terminals draw them over the next
         character. ASCII is the default, LIMIT_GUARD_UNICODE=1 restores them."""
         self.assertNotIn("↻", self.badge_for(live(23.5, 41.2)))
         out = self.badge_for(live(23.5, 41.2), env={"LIMIT_GUARD_UNICODE": "1"})
-        self.assertRegex(out, r"^ \[5h 24%↻\d\d:\d\d \| 7d 41%↻\w{3} \d\d:\d\d\]$")
+        self.assertRegex(out, r"^ \[5h 24%↻(?:\w{3} )?\d\d:\d\d \| 7d 41%↻\w{3} \d\d:\d\d\]$")
         self.write("config.json", {"UNICODE": 1})
         self.assertIn("↻", self.badge_for(live(23.5, 41.2)))
 

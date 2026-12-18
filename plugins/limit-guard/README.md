@@ -55,6 +55,9 @@ Decision, evaluated on every tool call:
 | Paused, and a *newer* capture shows the window under `RESUME_PCT` (30) | resume |
 | Paused, anything else | deny |
 
+Two overrides sit in front of that table: the global one allows every session, and a
+per-session one allows a single session. See [Overrides](#overrides).
+
 A window whose `resets_at` has passed counts as 0% — Claude Code drops a window after its
 reset, and a stale copy of a full window must not pin the session shut.
 
@@ -71,12 +74,59 @@ send one `PushNotification`, write the summary, end the turn. Hourly hops across
 would cost more than the pause saves. A human runs `limit-guard resume`.
 
 Exempt from the gate, because they are how the model obeys a deny: `ScheduleWakeup`,
-`PushNotification`, and any `Bash` command that is *entirely* a bare `limit-guard`
-read-only subcommand (`status`, `selftest`, `version`, `help`) or that same subcommand run
-as `${CLAUDE_PLUGIN_ROOT}/bin/limit-guard`. The whole command must match — anything
-chained, redirected, or otherwise carrying a shell metacharacter is denied like any other
-tool call. `limit-guard resume`, `off` and `on` are deliberately **not** exempt: ending or
-disabling a pause is the human's move.
+`PushNotification`, and any `Bash` command that is *entirely* one of these `limit-guard`
+subcommands, bare or run as `${CLAUDE_PLUGIN_ROOT}/bin/limit-guard`: `status`, `selftest`,
+`version`, `help`, `off`, `on`, `off --session`, `on --session`. The whole command must
+match — anything chained, redirected, or otherwise carrying a shell metacharacter is denied
+like any other tool call. `limit-guard resume` is deliberately **not** exempt.
+
+## Overrides
+
+A paused session stays paused until the window resets. When the user wants to go on
+anyway, there are two overrides, and they differ in scope:
+
+| Command | Scope | Ends |
+|---|---|---|
+| `limit-guard off --session` | the Claude Code session that runs it; every other session stays paused | with the pause it was taken in: at that pause's reset, or as soon as that pause ends early (a later pause needs a new yes). Taken with no pause, at the 5-hour reset, or after 5 hours without one. Early with `limit-guard on --session` |
+| `limit-guard off` | every session on this machine | only at `limit-guard on` |
+
+**The rule: a session runs either override only after the user has explicitly confirmed
+that scope in that session, and then tells the user which scope it used.** Without that
+confirmation it runs neither. The rule is in the skill's core text and in every deny
+message, which names both commands with their scopes and tells the model what to ask. A
+paused model can therefore act on the user's answer: the exact commands above pass the
+gate while paused.
+
+The gate cannot see the conversation, so it cannot check that the user confirmed. The rule
+is an instruction to the model, not a mechanism, and nothing in the plugin answers it
+automatically. You can always run `limit-guard off` yourself in a terminal;
+`--session` needs the session's id, so it runs inside that session.
+
+**How a session is identified.** The gate reads `session_id` from its `PreToolUse` hook
+input ([hooks.md]). The CLI reads `CLAUDE_CODE_SESSION_ID`, which Claude Code sets in Bash
+tool subprocesses; [env-vars.md] documents that it matches the hook input's `session_id`
+and changes on `/clear`. So `limit-guard off --session`, run by the session's own Bash
+tool, writes `sessions/<session_id>.json`, and the gate finds that file for the same
+session's tool calls and for no other session's. The gate takes the id from the hook
+input only; a hook input without `session_id` gets no session override. A session id that is not a plain
+`[A-Za-z0-9_-]` string is refused, so it cannot name a file outside `sessions/`. Outside
+Claude Code, with no `CLAUDE_CODE_SESSION_ID`, `--session` exits 1 and changes nothing.
+After `/clear` the session has a new id and the override no longer applies, which errs on
+the side of the pause.
+
+**A planted or edited session file does not open the gate.** The gate fails open on its
+own errors, but not here: a symlinked, unreadable or non-regular session file, or a
+symlinked `sessions/`, counts as no override, and the pause holds. An expiry more than
+eight days out (from now, or from when the override was set) is ignored.
+
+**Concurrency.** Each session writes only its own file, and every write is a temp file
+plus a rename in the same directory, so sessions that set overrides at the same time
+cannot tear or lose each other's. `limit-guard status` removes session files that expired
+more than an hour ago.
+
+`limit-guard status` shows both scopes: `override (global): ACTIVE …` or `off`, one
+`override (session): <id> until <time>` line per live session override, and, inside a
+session, a `this session: <id> — allowed …` or `— no override; the pause applies` line.
 
 ## Install
 
@@ -162,7 +212,15 @@ disabling a pause is the human's move.
 ## Configuration
 
 Every threshold is settable by environment variable (`LIMIT_GUARD_<KEY>`) or by
-`~/.claude/limit-guard/config.json` (`{"PAUSE_PCT": 90}`). Environment wins.
+`~/.claude/limit-guard/config.json`. The file overrides the defaults below, and the
+environment overrides the file. The default `PAUSE_PCT` of 95 leaves a margin before the
+hard limit for anyone who has no config file. To pause later, at 99%, write:
+
+```json
+{"PAUSE_PCT": 99}
+```
+
+`limit-guard status` prints the thresholds in force.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -180,8 +238,9 @@ Every threshold is settable by environment variable (`LIMIT_GUARD_<KEY>`) or by
 Also: `LIMIT_GUARD_HOME` (state directory), `LIMIT_GUARD_PYTHON`, `LIMIT_GUARD_INNER`,
 `NO_COLOR` / `LIMIT_GUARD_NO_COLOR`.
 
-`limit-guard off` writes an override file that makes the gate allow everything and log that
-it did; `limit-guard on` removes it.
+`limit-guard off` writes the global override file, which makes the gate allow every
+session and log that it did; `limit-guard on` removes it. The per-session override is
+described in [Overrides](#overrides).
 
 ## CLI
 
@@ -189,7 +248,8 @@ it did; `limit-guard on` removes it.
 |---|---|
 | `limit-guard status` | one-line status, raw per-window numbers, cache age, thresholds. Always exits 0 — the model is told to run it on every wake, and a non-zero exit reads there as a failed command. |
 | `limit-guard resume` | clear a pause. **Not exempt from the gate**: this is the human's escape hatch, and a paused model that could run it would have no pause. |
-| `limit-guard off` / `on` | set / clear the override |
+| `limit-guard off` / `on` | set / clear the **global** override: every session on this machine |
+| `limit-guard off --session` / `on --session` | set / clear the override for **this session only**; needs `CLAUDE_CODE_SESSION_ID`, so it runs inside a Claude Code session |
 | `limit-guard install` | print the settings.json snippet — edits nothing |
 | `limit-guard selftest` | run the decision function over built-in fixtures; touches no state |
 
@@ -226,7 +286,8 @@ path refused if it is a symlink.
 | `status.md` | one human-readable line, rewritten on every state change and every statusline run |
 | `log.jsonl` | one JSON line per transition, override, error, and quota notification |
 | `config.json` | optional overrides (you create it) |
-| `override` | present = gate disabled |
+| `override` | present = global override, every session allowed |
+| `sessions/<session_id>.json` | per-session override: `session_id`, `set_at`, `until`, `pause_since` (the pause it was taken in, 0 for none) |
 
 ## Security posture
 
@@ -253,11 +314,15 @@ path refused if it is a symlink.
   on the Bash tool's `PATH`) and the absolute `${CLAUDE_PLUGIN_ROOT}/bin/limit-guard`. A
   path-prefix pattern would exempt *any* executable named `limit-guard` anywhere on the
   disk, so `/tmp/evil/limit-guard status` would buy a bypass to whoever can drop a file.
-- **`resume`, `off` and `on` are deliberately not exempt.** Lifting or disabling the guard
-  is a human's decision; a model that can clear its own pause does not have a pause. The
-  deny text does not name `limit-guard resume` either — `permissionDecisionReason` goes
-  straight into the model's context, and naming the one command that would end the pause is
-  an invitation.
+- **`resume` is deliberately not exempt, and the deny text does not name it.**
+  `permissionDecisionReason` goes straight into the model's context, and `resume` clears
+  the pause for every session.
+- **`off` and `on`, in both scopes, are exempt since 0.3.0**, so a paused session can carry
+  out an override the user confirmed. The deny text names them together with the rule that
+  the model runs one only on the user's explicit confirmation of that scope. This is a
+  trade: a model that ignores the rule can now lift its own pause, where before 0.3.0 the
+  gate stopped it. The scope a session can give itself without touching others is
+  `--session`.
 - **A window claiming to reset absurdly far out is ignored** — more than eight hours for
   `five_hour`, more than eight days for `seven_day`. A corrupt or planted cache should not
   be able to pin a session behind an unbounded wakeup chain, or behind a manual pause that
@@ -299,6 +364,8 @@ path refused if it is a symlink.
   notification. Those log lines therefore appear only while the gate is off (`limit-guard
   off`), `DISABLED=1`, or blind for want of a fresh capture.
 - The `spend_limit` window is captured and shown in `status`, but is not a pause trigger.
+- **The override rule is not enforced by code.** The gate cannot see whether the user
+  confirmed a scope; it relies on the model following the deny text and the skill.
 - Wake turns are billed. A chain of hourly hops across a long wait costs real tokens, just
   far less than continuing to work would.
 
@@ -375,10 +442,11 @@ among the refresh triggers, which is what makes a pause lift without a tool call
 be forced in a test. As a safety net the gate also unpauses on `now ≥ until` on the next
 tool call, so a missed refresh delays the badge, not the resume.
 
-**Test suite.** 111 tests, `python3 -m unittest discover -s plugins/limit-guard/tests`, no
+**Test suite.** 134 tests, `python3 -m unittest discover -s plugins/limit-guard/tests`, no
 network, every test against a throwaway `HOME` / `CLAUDE_CONFIG_DIR`. Covers all decision
 branches, the deny text, exemptions, corrupt and symlinked state, fail-open, file modes, the
-badge, inner-statusline chaining, and the CLI. Runs in about 9s. One test waits on a
+badge, inner-statusline chaining, the CLI, and both override scopes (session isolation,
+expiry, planted session files, status output, concurrent writers). Runs in about 15s. One test waits on a
 deliberately hung inner statusline and skips itself where coreutils `timeout` is missing.
 
 **`statusLine` settings shape.** `statusLine` accepts `type`, `command`, `padding`,
@@ -388,8 +456,15 @@ deliberately hung inner statusline and skips itself where coreutils `timeout` is
 
 **Properties pinned by tests.** Each of these has a test that fails if it regresses:
 
-- `resume` is not an exempt subcommand, so a paused model cannot clear its own pause. The
-  deny text does not name the command that would.
+- `resume` is not an exempt subcommand, and the deny text does not name it.
+- A per-session override allows only the session whose id wrote it; other sessions and a
+  hook input with no id stay paused. It expires with the pause it was taken in, does not
+  carry into a later pause, and `on --session` ends it.
+- A symlinked, unreadable, FIFO or far-future session file is no override: the pause holds.
+- The exact override commands pass the gate while paused; the same commands with anything
+  chained to them do not.
+- Every deny text names both override commands with their scopes and the confirmation rule.
+- Concurrent `off --session` writers leave one whole file per session and no temp files.
 - The CLI exemption matches the whole command and refuses shell metacharacters, so
   `limit-guard status; <anything>` is denied during a pause.
 - The exemption applies only to this plugin's own `bin/limit-guard`, not to any file of that
@@ -412,10 +487,12 @@ deliberately hung inner statusline and skips itself where coreutils `timeout` is
 - Statusline: https://code.claude.com/docs/en/statusline.md
 - Hooks: https://code.claude.com/docs/en/hooks.md
 - Plugins reference: https://code.claude.com/docs/en/plugins-reference.md
+- Environment variables (`CLAUDE_CODE_SESSION_ID`): https://code.claude.com/docs/en/env-vars.md
 - Scheduled tasks, wakeups and their cost: https://code.claude.com/docs/en/scheduled-tasks.md
 - Auto-continue behaviour: https://code.claude.com/docs/en/interactive-mode.md
 
 [statusline.md]: https://code.claude.com/docs/en/statusline.md
 [hooks.md]: https://code.claude.com/docs/en/hooks.md
 [plugins-reference.md]: https://code.claude.com/docs/en/plugins-reference.md
+[env-vars.md]: https://code.claude.com/docs/en/env-vars.md
 [scheduled-tasks.md]: https://code.claude.com/docs/en/scheduled-tasks.md
