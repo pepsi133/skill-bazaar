@@ -26,6 +26,12 @@
 // point state.json at a secret and have every reader inject those bytes into
 // model context.
 //
+//   3. A status flag for status lines: ${CLAUDE_CONFIG_DIR:-~/.claude}/.ste-active
+//      Content "on" while Simple Technical English is active. The file is absent,
+//      not empty, while it is off. This is the same shape caveman uses for
+//      .caveman-active, so a status line reads both the same way. The flag is
+//      derived from state.json and is never read back as a source of truth.
+//
 // Node standard library only. No network. No child processes.
 
 const fs = require('node:fs');
@@ -43,6 +49,11 @@ const VALID_CAVEMAN_MODES = [
 // Caveman modes that are one-shot behaviours with their own slash commands.
 // caveman's tracker never treats them as a persistent style, and neither do we.
 const INDEPENDENT_CAVEMAN_MODES = new Set(['commit', 'review', 'compress']);
+
+// The status flag file and its one value. A status line reads the flag, never
+// state.json. See the header comment.
+const STATUS_FLAG_NAME = '.ste-active';
+const STATUS_FLAG_ON = 'on';
 
 const DEFAULT_STATE = Object.freeze({ ste: true, caveman: 'off', cavemanLastMode: 'full' });
 
@@ -74,6 +85,14 @@ function getConfigDir() {
 
 function getStatePath() {
   return path.join(getConfigDir(), 'state.json');
+}
+
+function getClaudeConfigDir() {
+  return process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+}
+
+function getStatusFlagPath() {
+  return path.join(getClaudeConfigDir(), STATUS_FLAG_NAME);
 }
 
 function getCavemanConfigDir() {
@@ -258,7 +277,47 @@ function writeState(state) {
     caveman: normalizeCavemanMode(state.caveman) || DEFAULT_STATE.caveman,
     cavemanLastMode: normalizeCavemanLastMode(state.cavemanLastMode) || DEFAULT_STATE.cavemanLastMode
   };
-  return writeFileHardened(getStatePath(), JSON.stringify(out, null, 2) + '\n');
+  const written = writeFileHardened(getStatePath(), JSON.stringify(out, null, 2) + '\n');
+  syncStatusFlag(out.ste);
+  return written;
+}
+
+// Make the status flag match "active": write "on" when true, remove the file
+// when false. Returns true when the flag matches afterwards. Never throws: a
+// flag failure must never break a hook or the state write.
+//
+// The write uses writeFileHardened, so it refuses a symlink at the flag path
+// and writes atomically at 0600. The removal unlinks only a regular file or a
+// symlink (unlink removes the link, never its target). A directory or any
+// other file type at the path is left alone.
+function syncStatusFlag(active) {
+  try {
+    const flagPath = getStatusFlagPath();
+    if (active === true) {
+      if (readFileHardened(flagPath, 64) === STATUS_FLAG_ON) return true;
+      return writeFileHardened(flagPath, STATUS_FLAG_ON);
+    }
+    const dir = path.dirname(flagPath);
+    try {
+      fs.lstatSync(dir);
+    } catch (e) {
+      return e.code === 'ENOENT';
+    }
+    const realDir = resolveDirIfSafe(dir);
+    if (realDir === null) return false;
+    const realPath = path.join(realDir, path.basename(flagPath));
+    let st;
+    try {
+      st = fs.lstatSync(realPath);
+    } catch (e) {
+      return e.code === 'ENOENT';
+    }
+    if (!st.isFile() && !st.isSymbolicLink()) return false;
+    fs.unlinkSync(realPath);
+    return true;
+  } catch (e) {
+    return false;
+  }
 }
 
 // caveman's own resolution order, mirrored: CAVEMAN_DEFAULT_MODE, then
@@ -293,11 +352,15 @@ module.exports = {
   INDEPENDENT_CAVEMAN_MODES,
   MAX_CAVEMAN_CONFIG_BYTES,
   MAX_STATE_BYTES,
+  STATUS_FLAG_NAME,
+  STATUS_FLAG_ON,
   VALID_CAVEMAN_MODES,
   getCavemanConfigDir,
   getCavemanConfigPath,
+  getClaudeConfigDir,
   getConfigDir,
   getStatePath,
+  getStatusFlagPath,
   normalizeCavemanLastMode,
   normalizeCavemanMode,
   resolveWritableDir,
@@ -305,6 +368,7 @@ module.exports = {
   readFileHardened,
   readJsonHardened,
   readState,
+  syncStatusFlag,
   writeCavemanDefaultMode,
   writeFileHardened,
   writeState

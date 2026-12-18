@@ -707,9 +707,8 @@ override can visually reorder a row so that a low percentage reads as a high one
 attacker who can plant a file must not be able to have the status line print
 `~/.ssh/id_rsa`, or an ANSI escape sequence, on every keystroke.
 
-`ste` does not write `.ste-active` yet, so the `[STE]` badge stays absent until it does.
-The change is about ten lines in a hook `ste` already runs: write `on` to the flag on
-`/ste:ste on`, remove the file on `/ste:ste off`, refuse a symlink at the path, and write
+`ste` writes `on` to `.ste-active` on `/ste:ste on` and at every session start while it is
+on. It removes the file on `/ste:ste off`. It refuses a symlink at the path and writes
 atomically at mode 0600. Absence is the "off" signal, matching `caveman`, so a reader that
 finds no file renders nothing rather than empty brackets.
 

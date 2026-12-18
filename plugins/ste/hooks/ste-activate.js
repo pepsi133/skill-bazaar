@@ -12,11 +12,13 @@
 // (src/hooks/simple-english-activate.js @ 34855f2a). See README "Verified behavior".
 //
 // Node standard library only. No network. Reads only files inside this plugin,
-// plus this plugin's own state file.
+// plus this plugin's own state file. Writes one file: the status flag
+// (ste-config.js syncStatusFlag), so a status line shows the state this
+// session starts in, also when state.json does not exist yet.
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { readState, INDEPENDENT_CAVEMAN_MODES } = require('./ste-config');
+const { readState, syncStatusFlag, INDEPENDENT_CAVEMAN_MODES } = require('./ste-config');
 
 // Claude Code caps hook stdout at 10,000 characters; above that the output is
 // written to a file and replaced by a preview, which defeats the hook. Upstream
@@ -101,6 +103,8 @@ function buildContext(state, promptText) {
 
 function main() {
   const state = readState();
+  // syncStatusFlag never throws. A failed flag write costs only the badge.
+  syncStatusFlag(state.ste);
   const out = buildContext(state, readPrompt(pluginRoot()));
   if (out) {
     process.stdout.write(out);
