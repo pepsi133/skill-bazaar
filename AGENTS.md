@@ -184,7 +184,8 @@ roadmap/{backlog,in-progress,done}/  — Idea tracking (kanban-style)
 the change, and the user MUST confirm that push before it runs. An agent may run `git push`
 only when both conditions hold:
 1. The audit passed: `python3 scripts/validate-skills.py` passes, no hook or script holds a
-   hardcoded network client or literal URL (except a documentation link), and the change
+   hardcoded network client or literal URL (except a documentation link, and the one
+   exception in the network egress policy below), and the change
    holds no secrets, no personal identifiers, and no session identifiers.
 2. The user confirms this push in the current session.
 
@@ -245,6 +246,38 @@ manual. The grep is the floor, the review is the check.
 Why: Anthropic has already seen everything a Claude session produced, so sending it back is
 no new exposure, and an endpoint the user picked is one they already trust. An endpoint the
 *author* picked is a new trust boundary the user never agreed to.
+
+### The one exception: Anthropic, with the user's own Claude Code login
+
+A shipped script may call an Anthropic endpoint directly, outside the Claude Code session,
+with the login that Claude Code stored for the user. This is the only exception to the
+rule and to the grep floor. Every condition below must hold:
+
+- **Anthropic only.** The host is an Anthropic API host, named with the path in the
+  plugin's own README. The endpoint is documented by Anthropic, or the README says that it
+  is undocumented.
+- **The user's own Claude Code login.** The credential is the one that Claude Code stored for
+  this user, read from Claude Code's own credential store. Never an Admin API key, never a
+  credential that the plugin asks for or keeps, never a third party's.
+- **Opt-in and off by default.** Nothing is read and nothing is sent until the user sets an
+  explicit configuration key. An environment variable or a default does not turn it on.
+- **Read-only.** A request reads the user's own data. It changes nothing on the account.
+- **The token stays put.** It is not written to disk, printed, logged, or sent to any other
+  host: a redirect is refused.
+- **Never in a hot path.** A status line render, a hook on every tool call and the like read a
+  local cache. The request runs in a separate command, rate-limited, with a short timeout,
+  and a failure keeps the cached value.
+- **One script holds the network code.** The literal host appears in no other shipped code,
+  and tests prove it. The plugin's README names the host and the path.
+
+Why this exception exists: some figures of the user's own account, such as the
+usage-credit spend of a subscription, exist only on the account. No payload field and no
+transcript holds them. The request carries the user's own login back to the party that
+issued it, the same party that already receives the whole session, and it returns the
+user's own figures. No new party learns anything, and nothing on the account changes. An
+Admin API key, a third-party service, or any endpoint of the author's choosing is still
+banned. The only user today:
+`plugins/bobby-statusline/bin/bobby-statusline-usage.py` (`api.anthropic.com/api/oauth/usage`).
 
 ## Files You Should Not Modify
 

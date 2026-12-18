@@ -25,7 +25,7 @@
     {
       "name": "bobby-statusline",
       "source": "./plugins/bobby-statusline",
-      "description": "One status line row for caveman, ste, and limit-guard: badges, vim mode, context, usage windows or cost, prompt cache with TTL and expiry, model, agent, and PR. One python3 process, no chaining."
+      "description": "One status line row for caveman, ste, and limit-guard: badges, vim mode, context, usage windows or cost, gateway spend limit, spend today, this week and this month against a budget you set, prompt cache with TTL and expiry, model, agent, and PR. One python3 process, no chaining, no network in the render; opt-in unofficial usage credits."
     },
     {
       "name": "ste",

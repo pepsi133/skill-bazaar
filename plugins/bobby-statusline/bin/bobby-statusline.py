@@ -16,6 +16,8 @@ Entry points, selected by argv[1]:
                directory, so the row can be looked at before anything is
                installed. Writes nothing outside that directory.
   --selftest   Renders the built-in fixtures and reports p95 render time.
+  catch-up     Adds the sessions that no render saw to the spend record, from
+               the transcripts under the projects directory. Reads no network.
 
 Design invariants:
   * NEVER raise. A traceback on stdout becomes the status line. Every fallible
@@ -27,11 +29,14 @@ Design invariants:
     must not be able to have the status line render ~/.ssh/id_rsa every keystroke.
   * limit-guard owns its own cache, state, and pause logic. This script calls it,
     it does not reimplement it.
-  * The usage ledger is the only thing this script writes. It runs only when
-    the cost segment shows an estimate, it stops reading at LEDGER_BUDGET_MS,
-    and every failure in it is swallowed.
+  * The usage ledger and the spend record are the only things this script
+    writes. The ledger runs only when the cost segment shows an estimate, and
+    it stops reading at LEDGER_BUDGET_MS. The spend record is one small file
+    per session, written by that session only. Every failure in either is
+    swallowed.
   * No network. This script imports no module that can open a connection, and
-    a render starts no process.
+    a render starts no process. The opt-in OAuth usage figures come from a
+    cache that a separate command writes. The render only reads that cache.
 """
 
 from __future__ import annotations
@@ -46,7 +51,7 @@ import stat
 import sys
 import time
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 # --------------------------------------------------------------------------
 # Paths
@@ -129,7 +134,10 @@ PRIORITY = [
     "ctx",
     "five_hour",
     "seven_day",
+    "spend",
     "cost",
+    "budget",
+    "credits",
     "cache",
     "model",
     "effort",
@@ -137,6 +145,9 @@ PRIORITY = [
     "agent",
     "pr",
     "worktree",
+    "today",
+    "month",
+    "week",
     "lines",
 ]
 
@@ -150,6 +161,9 @@ DEFAULTS = {
     "segments": {key: True for key in PRIORITY},
     "priority": list(PRIORITY),
     "prices": {},
+    "budget": None,  # USD for one budget period, or None
+    "reset_day": 1,  # day of the month, in UTC, on which the budget period starts
+    "oauth_usage": False,  # show the cached OAuth usage figures. Opt-in
 }
 DEFAULTS["segments"]["worktree"] = False
 
@@ -183,6 +197,15 @@ def load_config() -> dict:
         cfg["priority"] = _merge_priority(stored["priority"])
     if isinstance(stored.get("prices"), dict):
         cfg["prices"] = _user_prices(stored["prices"])
+    # Opt-in by the file only, and only by the value true: a typo, a string or
+    # an environment variable does not turn on a feature that sends a token.
+    cfg["oauth_usage"] = stored.get("oauth_usage") is True
+    budget = stored.get("budget")
+    if isinstance(budget, dict):
+        cfg["budget"] = _budget_amount(budget.get("amount"))
+        cfg["reset_day"] = _reset_day(budget.get("reset_day"))
+    elif budget is not None:
+        cfg["budget"] = _budget_amount(budget)
 
     env = os.environ
     for key in ("layout", "billing", "cost_source", "glyphs", "separator"):
@@ -199,6 +222,10 @@ def load_config() -> dict:
         item = item.strip()
         if len(item) > 1 and item[0] in "+-" and item[1:] in cfg["segments"]:
             cfg["segments"][item[1:]] = item[0] == "+"
+    if env.get("BOBBY_STATUSLINE_BUDGET"):
+        cfg["budget"] = _budget_amount(env["BOBBY_STATUSLINE_BUDGET"])
+    if env.get("BOBBY_STATUSLINE_BUDGET_RESET_DAY"):
+        cfg["reset_day"] = _reset_day(env["BOBBY_STATUSLINE_BUDGET_RESET_DAY"])
     if env.get("BOBBY_STATUSLINE_PRIORITY"):
         cfg["priority"] = _merge_priority(
             [p.strip() for p in env["BOBBY_STATUSLINE_PRIORITY"].split(",")]
@@ -223,6 +250,25 @@ def _user_prices(raw: dict) -> dict:
         if row is not None:
             out[key.strip().lower()[:128]] = row
     return out
+
+
+BUDGET_MAX = 10**7  # USD. More is a typo.
+
+
+def _budget_amount(val):
+    """A budget in USD as a float, or None for no budget.
+
+    A number, or a string of one, from the file or the environment. Zero, a
+    negative number and anything that is no number mean no budget.
+    """
+    num = _real(val)
+    return num if num is not None and 0 < num <= BUDGET_MAX else None
+
+
+def _reset_day(val) -> int:
+    """The day of the month on which a budget period starts, 1 to 31. 1 when invalid."""
+    num = _real(val)
+    return int(num) if num is not None and num == int(num) and 1 <= num <= 31 else 1
 
 
 def _merge_priority(order) -> list:
@@ -810,6 +856,10 @@ def ledger_count(entry: dict, line: bytes, threshold) -> None:
     msg = obj.get("message")
     usage = msg.get("usage") if isinstance(msg, dict) else None
     if not isinstance(usage, dict):
+        return
+    if obj.get("isVirtual") is True or msg.get("model") == "<synthetic>":
+        # Code Mode writes a line like this for each tool called inside a
+        # script. It is no API request, whatever usage it carries.
         return
 
     if _absurd(usage):
@@ -1624,11 +1674,11 @@ def _tokens(totals: dict) -> int:
     return sum(sum(tup[:5]) for buckets in totals.values() for tup in buckets.values())
 
 
-def estimate_text(data: dict, cfg: dict) -> str:
+def estimate_text(data: dict, cfg: dict, out: dict | None = None) -> str:
     """'~$1.63+? (sub $0.40)': the total with subagents, then the subagent share.
 
     `~` marks an estimate, `+` a scan that is not finished, `?` a model with no
-    price. '$?' when there is nothing to estimate from, or when the result is
+    price. With `out`, the total in USD goes to out["usd"] when there is one. '$?' when there is nothing to estimate from, or when the result is
     outside any sane range.
     """
     try:
@@ -1643,6 +1693,8 @@ def estimate_text(data: dict, cfg: dict) -> str:
         if not 0 <= main + sub <= USD_SANE:  # NaN fails this too
             return "$?"
         text = "~$%.2f" % (main + sub)
+        if out is not None:
+            out["usd"] = main + sub
         if result["partial"]:
             text += "+"
         if unknown_main or unknown_sub:
@@ -1652,6 +1704,405 @@ def estimate_text(data: dict, cfg: dict) -> str:
         return text
     except Exception:
         return "$?"
+
+
+# --------------------------------------------------------------------------
+# Spend record: the cost of every session, by day, across sessions
+# --------------------------------------------------------------------------
+#
+# One file per session, <spend dir>/<session id>.json, written by the renders
+# of that session only, so two sessions never write the same file and need no
+# lock. A file holds the last cost the session reported and what it added on
+# each day, in UTC. The totals are sums over the files. Days that ended do not
+# change, so their sums are kept in one cache file, which any render rebuilds
+# at the start of a day; every writer of it writes the same content.
+
+SPEND_SCHEMA = 1
+SPEND_SOURCES = ("payload", "estimate", "scan")
+SPEND_DAYS = 64  # day entries kept in one session file
+SPEND_WINDOW_DAYS = 40  # closed days that the cache holds: a budget period and a margin
+SPEND_KEEP_S = 62 * 86400  # a session file unchanged for this long is deleted
+SPEND_MAX_FILES = 4096  # session files looked at in one pass
+SPEND_FILE_MAX = 16384  # bytes of one session file
+SPEND_CACHE = ".days.json"
+SPEND_LATE_SHARE, SPEND_LATE_USD = 0.1, 0.5  # a drop this small is a late render
+SPEND_SETTLE_S = 120  # a cache built this soon after midnight is built again later
+SPEND_FILE_RE = re.compile(r"[A-Za-z0-9_-]{1,64}\.json")
+SPEND_MARKS = "days"  # days/<day>/<session id>: the sessions that spent on that day
+DAY_RE = re.compile(r"20[0-9]{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])")
+SPEND_ENABLED = True  # the selftest renders the fixtures with the record off
+
+
+def spend_dir() -> str:
+    return os.path.join(config_home(), "bobby-statusline", "spend")
+
+
+def utc_day(ts: float) -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(ts))
+
+
+def _month_days(year: int, month: int) -> int:
+    leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    return 29 if month == 2 and leap else MONTH_DAYS[month - 1]
+
+
+def period_start(now: float, reset_day: int) -> str:
+    """The first day of the budget period that holds `now`, in UTC.
+
+    A reset day past the end of a month is that month's last day: 31 is the
+    30th in April and the 28th or 29th in February.
+    """
+    t = time.gmtime(now)
+    year, month = t.tm_year, t.tm_mon
+    first = min(reset_day, _month_days(year, month))
+    if t.tm_mday < first:
+        year, month = (year, month - 1) if month > 1 else (year - 1, 12)
+        first = min(reset_day, _month_days(year, month))
+    return "%04d-%02d-%02d" % (year, month, first)
+
+
+def _usd(val):
+    """A dollar figure of a spend file, or None. Finite, and 0 to USD_SANE."""
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    return float(val) if 0 <= val <= USD_SANE else None  # NaN fails this too
+
+
+def _spend_dirs_ok(create: bool) -> bool:
+    """True when the spend directory and its parent are real directories.
+
+    With `create`, the missing ones are made, mode 0700. A symlink in their
+    place is refused, as for the ledger.
+    """
+    for folder in (os.path.dirname(spend_dir()), spend_dir()):
+        try:
+            info = os.lstat(folder)
+        except FileNotFoundError:
+            if not create:
+                return False
+            try:
+                os.mkdir(folder, 0o700)
+                os.chmod(folder, 0o700)
+            except FileExistsError:
+                pass
+            except OSError:
+                return False
+            try:
+                info = os.lstat(folder)
+            except OSError:
+                return False
+        except OSError:
+            return False
+        if not stat.S_ISDIR(info.st_mode):
+            return False
+    return True
+
+
+def atomic_write(folder: str, name: str, body: bytes) -> bool:
+    """Write `folder/name` through a temp file and a rename. True when the file is new.
+
+    The temp file is created with O_EXCL and O_NOFOLLOW at mode 0600, so a
+    name planted between the unlink and the open makes the open fail and is
+    never written through. A reader sees the old file or the new one, never
+    a part. OSError on any failure.
+    """
+    dest = os.path.join(folder, name)
+    fresh = not os.path.lexists(dest)
+    if not fresh and not stat.S_ISREG(os.lstat(dest).st_mode):
+        raise OSError("not a regular file: %s" % dest)
+    tmp = os.path.join(folder, ".%s.%d.tmp" % (name[: -len(".json")].lstrip("."), os.getpid()))
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(body)
+        os.replace(tmp, dest)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return fresh
+
+
+def _read_small_json(path: str):
+    """The JSON value of a small regular file, or None. Refuses symlinks and pipes."""
+    try:
+        with os.fdopen(open_regular(path), "rb") as fh:
+            raw = fh.read(SPEND_FILE_MAX + 1)
+        if len(raw) > SPEND_FILE_MAX:
+            return None
+        return json.loads(raw)
+    except (OSError, ValueError, RecursionError):
+        return None
+
+
+def _checked_days(raw, top: int):
+    """{day: usd} of a spend or cache file, or None when it has another shape."""
+    if type(raw) is not dict or len(raw) > top:
+        return None
+    out = {}
+    for day, val in raw.items():
+        usd = _usd(val)
+        if not isinstance(day, str) or not DAY_RE.fullmatch(day) or usd is None:
+            return None
+        out[day] = usd
+    return out
+
+
+def spend_load(path: str) -> dict | None:
+    """A session file, or None when it is absent or not of the expected shape."""
+    raw = _read_small_json(path)
+    if not isinstance(raw, dict) or raw.get("v") != SPEND_SCHEMA:
+        return None
+    last, days = _usd(raw.get("last")), _checked_days(raw.get("days"), SPEND_DAYS)
+    if raw.get("src") not in SPEND_SOURCES or last is None or days is None:
+        return None
+    rec = {"v": SPEND_SCHEMA, "src": raw["src"], "last": last, "days": days}
+    other = raw.get("other", {})
+    if type(other) is not dict or len(other) > len(SPEND_SOURCES):
+        return None
+    for src, val in other.items():
+        if src not in SPEND_SOURCES or src == rec["src"] or _usd(val) is None:
+            return None
+    if other:
+        rec["other"] = {src: _usd(val) for src, val in other.items()}
+    return rec
+
+
+def spend_save(session_id: str, rec: dict) -> None:
+    """Write one session file. OSError on failure."""
+    if len(rec["days"]) > SPEND_DAYS:
+        rec["days"] = {d: rec["days"][d] for d in sorted(rec["days"])[-SPEND_DAYS:]}
+    body = json.dumps(rec, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    if atomic_write(spend_dir(), session_id + ".json", body):
+        spend_prune(time.time())
+
+
+def _marks_dir(day: str) -> str:
+    return os.path.join(spend_dir(), SPEND_MARKS, day)
+
+
+def spend_mark(session_id: str, day: str) -> None:
+    """Name a session in the list of the sessions that spent on `day`.
+
+    A render then reads the files of today's sessions only, and looks at no
+    other file. An empty file, mode 0600. OSError on failure.
+    """
+    for folder in (os.path.join(spend_dir(), SPEND_MARKS), _marks_dir(day)):
+        try:
+            os.mkdir(folder, 0o700)
+        except FileExistsError:
+            pass
+        if not stat.S_ISDIR(os.lstat(folder).st_mode):
+            raise OSError("not a directory: %s" % folder)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        os.close(os.open(os.path.join(_marks_dir(day), session_id), flags, 0o600))
+    except FileExistsError:
+        pass
+
+
+def spend_marked(day: str) -> list:
+    """The session ids marked for `day`. [] when there are none."""
+    try:
+        with os.scandir(_marks_dir(day)) as it:
+            names = [item.name for item in it if SESSION_ID_RE.fullmatch(item.name)]
+    except OSError:
+        return []
+    return sorted(names)[:SPEND_MAX_FILES]
+
+
+def spend_mark_days() -> list:
+    """The days that have a list of sessions, oldest first."""
+    try:
+        with os.scandir(os.path.join(spend_dir(), SPEND_MARKS)) as it:
+            return sorted(item.name for item in it
+                          if DAY_RE.fullmatch(item.name) and item.is_dir(follow_symlinks=False))
+    except OSError:
+        return []
+
+
+def spend_unmark(before: str) -> None:
+    """Delete the day lists of the days before `before`."""
+    root = os.path.join(spend_dir(), SPEND_MARKS)
+    try:
+        with os.scandir(root) as it:
+            old = [item.path for item in it
+                   if DAY_RE.fullmatch(item.name) and item.name < before and item.is_dir(follow_symlinks=False)]
+    except OSError:
+        return
+    for folder in old[:SPEND_MAX_FILES]:
+        try:
+            with os.scandir(folder) as it:
+                for item in it:
+                    if not item.is_dir(follow_symlinks=False):
+                        os.unlink(item.path)
+            os.rmdir(folder)
+        except OSError:
+            continue
+
+
+def spend_prune(wall: float) -> None:
+    """Delete session files and stale temp files unchanged for SPEND_KEEP_S."""
+    try:
+        with os.scandir(spend_dir()) as it:
+            for item in it:
+                try:
+                    if not SIDECAR_RE.fullmatch(item.name) or item.is_symlink():
+                        continue
+                    info = item.stat(follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode) and wall - info.st_mtime > SPEND_KEEP_S:
+                        os.unlink(item.path)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+
+
+def spend_record(data: dict, usd, src: str, now: float) -> None:
+    """Add what this session spent since its last render to today's entry.
+
+    `usd` is the session's running total from `src`. The step from the
+    stored total is what was spent. Never raises.
+
+    A total that goes down means different things for the two sources:
+
+    * payload: Claude Code's counter. Down to half or less, it started again,
+      so all of it is new. Down by at most SPEND_LATE_SHARE of the base, or
+      SPEND_LATE_USD, is a render that ran late: it is ignored, and a step it
+      hides is lost, at most that much. Between the two, the counter started
+      again and already spent: the new total becomes the base and nothing is
+      added, so the steps after it still count.
+    * estimate: a sum over the transcripts, which goes down only when the
+      progress file is read again from the start or a price goes down. The
+      stored total stays the base, so the catch-up of a rescan is not counted
+      a second time.
+
+    Each source keeps its own base, because the two totals of one session
+    differ: the estimate cannot see the requests that are in no transcript.
+    A source seen for the first time in a session adds nothing and sets its
+    base. A source seen again counts from its own base. So a session that
+    goes from one source to the other and back counts every step once.
+    """
+    if not SPEND_ENABLED:
+        return
+    try:
+        session_id = data.get("session_id")
+        if not isinstance(session_id, str) or not SESSION_ID_RE.fullmatch(session_id):
+            return
+        usd = _usd(usd)
+        if usd is None or src not in SPEND_SOURCES or not _spend_dirs_ok(True):
+            return
+        rec = spend_load(os.path.join(spend_dir(), session_id + ".json"))
+        day = utc_day(now)
+        stored = None if rec is None else (rec["src"], rec["last"], rec.get("other"))
+        if rec is None:
+            rec, prev = {"v": SPEND_SCHEMA, "src": src, "last": 0.0, "days": {}}, 0.0
+        elif rec["src"] == src:
+            prev = rec["last"]
+        else:
+            other = rec.pop("other", {})
+            other[rec["src"]] = rec["last"]
+            prev = other.pop(src, None)
+            if other:
+                rec["other"] = other
+            rec["src"], rec["last"] = src, usd if prev is None else prev
+            if prev is None:
+                prev = usd  # a new source: its base, nothing added
+        base = usd
+        if usd >= prev:
+            add = usd - prev
+        elif src == "payload" and usd <= prev / 2:
+            add = usd
+        elif src == "payload" and prev - usd <= max(prev * SPEND_LATE_SHARE, SPEND_LATE_USD):
+            add, base = 0.0, prev
+        elif src == "estimate":
+            add, base = 0.0, prev
+        else:
+            add = 0.0
+        base = round(base, 6)
+        rec["src"], rec["last"] = src, base
+        changed = add > 0 or stored != (rec["src"], rec["last"], rec.get("other"))
+        if add > 0:
+            rec["days"][day] = round(min(USD_SANE, rec["days"].get(day, 0.0) + add), 6)
+        if changed or not os.path.lexists(os.path.join(spend_dir(), session_id + ".json")):
+            spend_save(session_id, rec)
+        # Checked on every render with spend today, so a mark that failed
+        # once is made by a later render. One lstat.
+        if rec["days"].get(day) and not os.path.lexists(os.path.join(_marks_dir(day), session_id)):
+            spend_mark(session_id, day)
+    except Exception:
+        pass
+
+
+def _spend_closed(now: float, today: str, day_start: float) -> dict:
+    """{day: usd} of the closed days of the window, from the cache or rebuilt."""
+    path = os.path.join(spend_dir(), SPEND_CACHE)
+    raw = _read_small_json(path)
+    if isinstance(raw, dict) and raw.get("v") == SPEND_SCHEMA and raw.get("for") == today:
+        built, days = _real(raw.get("built")), _checked_days(raw.get("days"), SPEND_WINDOW_DAYS + 1)
+        early = built is not None and built - day_start < SPEND_SETTLE_S <= now - day_start
+        if days is not None and built is not None and not early:
+            return days
+    first = utc_day(now - SPEND_WINDOW_DAYS * 86400)
+    sessions = set()
+    for day in spend_mark_days():
+        if first <= day < today:
+            sessions.update(spend_marked(day))
+    days = {}
+    for session_id in sorted(sessions)[:SPEND_MAX_FILES]:
+        rec = spend_load(os.path.join(spend_dir(), session_id + ".json"))
+        if rec is None:
+            continue
+        for day, usd in rec["days"].items():
+            if first <= day < today:
+                days[day] = days.get(day, 0.0) + usd
+    days = {day: round(min(USD_SANE, usd), 6) for day, usd in days.items()}
+    body = {"v": SPEND_SCHEMA, "for": today, "built": now, "days": days}
+    spend_unmark(utc_day(now - (SPEND_WINDOW_DAYS + 1) * 86400))
+    try:
+        atomic_write(spend_dir(), SPEND_CACHE, json.dumps(body, separators=(",", ":"), sort_keys=True).encode())
+    except OSError:
+        pass
+    return days
+
+
+def spend_totals(now: float, reset_day: int) -> dict | None:
+    """{'today', 'week', 'month', 'start'} in USD, across sessions. None without a record.
+
+    `week` is today and the six days before it. `month` is the budget
+    period, from `start`. Days are UTC days. Never raises.
+    """
+    if not SPEND_ENABLED:
+        return None
+    try:
+        if not _spend_dirs_ok(False):
+            return None
+        today = utc_day(now)
+        day_start = now - now % 86400
+        closed = _spend_closed(now, today, day_start)
+        live = 0.0
+        for session_id in spend_marked(today):
+            rec = spend_load(os.path.join(spend_dir(), session_id + ".json"))
+            if rec is not None:
+                live += rec["days"].get(today, 0.0)
+        week_from, start = utc_day(now - 6 * 86400), period_start(now, reset_day)
+        week = live + sum(usd for day, usd in closed.items() if day >= week_from)
+        month = live + sum(usd for day, usd in closed.items() if day >= start)
+        return {"today": live, "week": week, "month": month, "start": start}
+    except Exception:
+        return None
+
+
+def fmt_usd(usd: float) -> str:
+    """'4.20' below 100 dollars, '412' from there on."""
+    return "%.0f" % usd if usd >= 100 else "%.2f" % usd
 
 
 # --------------------------------------------------------------------------
@@ -1749,6 +2200,10 @@ def build_segments(data: dict, cfg: dict, state: dict, now: float) -> list:
     if show_plan:
         for key, label in (("five_hour", "5h"), ("seven_day", "7d")):
             win = limits.get(key) if isinstance(limits.get(key), dict) else None
+            if not win and key == "five_hour" and isinstance(limits.get("seven_day"), dict):
+                # Ultra has no 5-hour window: the payload carries the 7-day
+                # one alone, and a "5h ?%" would wait for ever.
+                continue
             if not win:
                 add(key, "%s ?%%" % label, C_GREY)
                 continue
@@ -1766,16 +2221,33 @@ def build_segments(data: dict, cfg: dict, state: dict, now: float) -> list:
             stamp = g["reset"] + stamp if stamp else ""
             add(key, "%s %d%% %s" % (label, wpct, stamp) if stamp else "%s %d%%" % (label, wpct),
                 usage_color(wpct))
+    spend = limits.get("spend_limit")
+    if isinstance(spend, dict):
+        add("spend", spend_text(spend, now, g), spend_color(spend, now))
+
+    cost = _cost(_obj(data, "cost").get("total_cost_usd"))
+    session_usd, session_src = None, None
     if show_cost and on.get("cost"):
-        cost = _cost(_obj(data, "cost").get("total_cost_usd"))
         source = cfg["cost_source"]
         if source == "auto":
             source = "payload" if cost is not None else "estimate"
         if source == "estimate":
             # The only branch that reads transcripts and writes the sidecar.
-            add("cost", estimate_text(data, cfg), C_COST)
+            found = {}
+            add("cost", estimate_text(data, cfg, found), C_COST)
+            session_usd, session_src = found.get("usd"), "estimate"
         else:
             add("cost", "$?" if cost is None else "$%.2f" % cost, C_COST)
+    if session_usd is None and cost is not None and cfg["cost_source"] != "estimate":
+        session_usd, session_src = cost, "payload"
+    if session_usd is not None:
+        spend_record(data, session_usd, session_src, now)
+    if show_cost:
+        tally_segments(cfg, limits, now, add, out)
+    if cfg["oauth_usage"] and on.get("credits"):
+        found = credits_segment(now)
+        if found:
+            add("credits", found[0], found[1])
 
     cache = data.get("prompt_cache")
     if isinstance(cache, dict):
@@ -1833,13 +2305,125 @@ def build_segments(data: dict, cfg: dict, state: dict, now: float) -> list:
     return out
 
 
+SPEND_PERIODS = {"monthly": "mo", "weekly": "wk", "daily": "day"}
+
+
+def _spend_numbers(spend: dict, now: float):
+    """(pct, used, limit, resets) of a gateway spend limit. pct None: unknown or stale."""
+    used, limit = _usd(_real(spend.get("used_usd"))), _usd(_real(spend.get("limit_usd")))
+    pct = _real(spend.get("used_percentage"))
+    if pct is None and used is not None and limit:
+        pct = used / limit * 100
+    resets = _num(spend.get("resets_at"))
+    if pct is not None and resets and now >= resets:
+        pct = None  # the period already reset
+    if pct is not None:
+        pct = max(0.0, min(999.0, pct))
+    return pct, used, limit, resets
+
+
+def spend_text(spend: dict, now: float, g: dict) -> str:
+    """'spend 63% ~$314/$500 mo >Sun 21:43', from rate_limits.spend_limit.
+
+    The gateway computes used_usd from token counts, so it is an estimate.
+    """
+    pct, used, limit, resets = _spend_numbers(spend, now)
+    if pct is None:
+        return "spend ?%"
+    text = "spend %d%%" % pct
+    if used is not None and limit:
+        text += " ~$%s/$%s" % (fmt_usd(used), fmt_usd(limit))
+    period = spend.get("period")
+    if isinstance(period, str) and period:
+        text += " " + SPEND_PERIODS.get(period, clean(period, 10))
+    stamp = _clock(resets, now) if resets else ""
+    return text + (" %s%s" % (g["reset"], stamp) if stamp else "")
+
+
+def spend_color(spend: dict, now: float) -> int:
+    pct = _spend_numbers(spend, now)[0]
+    return C_GREY if pct is None else usage_color(pct)
+
+
+def tally_segments(cfg: dict, limits: dict, now: float, add, out: list) -> None:
+    """The budget, today, month and week segments, from the spend record.
+
+    Every figure is an estimate: the payload cost is computed at list price,
+    and so is the transcript estimate. On a subscription it is the API price
+    of the usage, not a bill, and the last of these segments says so.
+    """
+    on, budget = cfg["segments"], cfg["budget"]
+    if not (on.get("today") or on.get("month") or on.get("week") or (budget and on.get("budget"))):
+        return
+    totals = spend_totals(now, cfg["reset_day"])
+    if totals is None:
+        return
+    first = len(out)
+    if budget:
+        pct = totals["month"] / budget * 100
+        add("budget", "budget ~$%s/$%s %d%%" % (fmt_usd(totals["month"]), fmt_usd(budget), pct),
+            usage_color(pct))
+    add("today", "today ~$%s" % fmt_usd(totals["today"]), C_COST)
+    add("month", "mo ~$%s" % fmt_usd(totals["month"]), C_COST)
+    add("week", "wk ~$%s" % fmt_usd(totals["week"]), C_COST)
+    if len(out) > first and (limits.get("five_hour") or limits.get("seven_day")):
+        seg = out[-1]
+        seg.parts = seg.parts + [(" (not your bill)", C_DIM)]
+
+
+OAUTH_CACHE = "oauth-usage.json"
+OAUTH_STALE_S = 2 * 3600  # older figures carry "old"
+CURRENCY_MARKS = {"USD": "$", "EUR": "EUR ", "GBP": "GBP "}
+
+
+def credits_segment(now: float):
+    """(text, color) of the usage credits from the OAuth usage cache, or None.
+
+    'credits $12.30/$50.00 25% unofficial': spend beyond the plan this month,
+    and its monthly limit. The figures come from an undocumented service, so
+    the label says so. A cache older than OAUTH_STALE_S adds 'old'. Nothing
+    here opens a connection: a separate command fills the cache.
+    """
+    raw = read_json(os.path.join(config_home(), "bobby-statusline", OAUTH_CACHE), 65536)
+    if not isinstance(raw, dict) or raw.get("v") != 1:
+        return None
+    ok, data = _real(raw.get("ok")), raw.get("data")
+    extra = data.get("extra") if isinstance(data, dict) else None
+    if ok is None or not isinstance(extra, dict):
+        return None
+    if extra.get("enabled") is not True:
+        text, color = "credits off", C_GREY
+    else:
+        used, limit = _usd(_real(extra.get("used_cents"))), _usd(_real(extra.get("limit_cents")))
+        pct = _real(extra.get("pct"))
+        cur = extra.get("currency") if extra.get("currency") in CURRENCY_MARKS else "USD"
+        mark = CURRENCY_MARKS[cur]
+        if used is None:
+            return None
+        text = "credits %s%.2f" % (mark, used / 100)
+        if limit:
+            text += "/%s%.2f" % (mark, limit / 100)
+            if pct is None:
+                pct = used / limit * 100
+        if pct is not None:
+            pct = max(0.0, min(999.0, pct))
+            text += " %d%%" % pct
+        color = usage_color(pct) if pct is not None else C_COST
+    text += " unofficial"
+    if now - ok > OAUTH_STALE_S:
+        text += " old"
+    return text, color
+
+
 def billing_view(mode: str, limits: dict):
     """Which of the plan segments and the cost segment this session shows.
 
-    `rate_limits` is present only for Pro and Max subscribers, or behind a
-    gateway with a spend limit, and only after the first API response. Its
-    absence is therefore the billing signal, with one blind spot: the first
-    render of a session, where a plan user looks like a token-cost user.
+    `rate_limits` is present only for Pro, Max and Ultra subscribers, or behind
+    a gateway with a spend limit, and only after the first API response. A
+    plan window in it, `five_hour` or `seven_day`, is the billing signal. A
+    `spend_limit` alone is a gateway, which bills by token cost. One blind
+    spot: the first render of a session, where a plan user looks like a
+    token-cost user.
     """
     if mode == "plan":
         return True, False
@@ -2140,9 +2724,14 @@ def run_selftest() -> int:
         home = os.path.join(tmp, "limit-guard")
         os.environ["LIMIT_GUARD_HOME"] = home
         sys.stdout.write("limit-guard state %s (temporary, removed on exit)\n" % home)
+        global SPEND_ENABLED
+        # A fixture can carry a session id, and the in-process renders use the
+        # real configuration directory. Its cost is no spending of the user.
+        saved, SPEND_ENABLED = SPEND_ENABLED, False
         try:
             return _measure(root, paths)
         finally:
+            SPEND_ENABLED = saved
             if previous is None:
                 os.environ.pop("LIMIT_GUARD_HOME", None)
             else:
@@ -2269,6 +2858,192 @@ def _measure_estimate(timed) -> list:
 
 
 # --------------------------------------------------------------------------
+# catch-up
+# --------------------------------------------------------------------------
+
+CATCH_UP_USAGE = """\
+usage: bobby-statusline.py catch-up [--days N] [--dry-run]
+
+Adds to the spend record the sessions that no render of this status line saw:
+sessions started with claude -p, sessions from before the install, sessions
+with another status line. It reads the transcripts under the projects
+directory of the Claude configuration directory that changed in the last N
+days (default %d, at most %d), prices them like the estimate, and writes one
+session file for each. A session that already has a file is left alone.
+It opens no connection.
+""" % (SPEND_WINDOW_DAYS, SPEND_WINDOW_DAYS + 22)
+
+
+def _lines(fh):
+    """The lines of a binary file, without the newline. A line longer than
+    LEDGER_MAX_LINE is skipped, never held."""
+    held, size, skip = [], 0, False
+    while True:
+        chunk = fh.read(LEDGER_CHUNK)
+        if not chunk:
+            tail = b"".join(held)
+            if tail and not skip:
+                yield tail
+            return
+        start = 0
+        while True:
+            cut = chunk.find(b"\n", start)
+            if cut < 0:
+                if not skip:
+                    held.append(chunk[start:])
+                    size += len(chunk) - start
+                    if size > LEDGER_MAX_LINE:
+                        held, size, skip = [], 0, True
+                break
+            if not skip and size + cut - start <= LEDGER_MAX_LINE:
+                held.append(chunk[start:cut])
+                yield b"".join(held)
+            held, size, skip = [], 0, False
+            start = cut + 1
+
+
+def scan_session(paths: list, table: dict, fallback_day: str) -> tuple:
+    """({day: usd}, unknown) of the transcripts of one session.
+
+    A request counts on the UTC day of its timestamp. The lines that Code Mode
+    writes for the tools inside a script (isVirtual, model <synthetic>) are no
+    requests and are skipped. A message id counts once per transcript.
+    """
+    cache = {}
+
+    def threshold(model):
+        if model not in cache:
+            hit = price_for(model, table)
+            cache[model] = hit[0][5][0] if hit and hit[0][5] else None
+        return cache[model]
+
+    per_day = {}
+    for path in paths:
+        ids = {}
+        try:
+            with os.fdopen(open_regular(path), "rb") as fh:
+                for line in _lines(fh):
+                    if b'"usage"' not in line or not ASSISTANT_RE.search(line):
+                        continue
+                    try:
+                        obj = json.loads(line)
+                    except (ValueError, RecursionError):
+                        continue
+                    if not isinstance(obj, dict) or obj.get("isVirtual") is True:
+                        continue
+                    msg = obj.get("message")
+                    if isinstance(msg, dict) and msg.get("model") == "<synthetic>":
+                        continue
+                    stamp = obj.get("timestamp")
+                    day = stamp[:10] if isinstance(stamp, str) and DAY_RE.fullmatch(stamp[:10]) else fallback_day
+                    entry = per_day.setdefault(day, {"t": {}, "ids": ids})
+                    entry["ids"] = ids  # one id map for the whole transcript
+                    ledger_count(entry, line, threshold)
+        except OSError:
+            continue
+    out, unknown = {}, False
+    for day, entry in per_day.items():
+        usd, miss = ledger_cost(entry["t"], table)
+        unknown = unknown or miss
+        if usd > 0:
+            out[day] = min(USD_SANE, usd)
+    return out, unknown
+
+
+def run_catch_up(argv: list) -> int:
+    days, dry = SPEND_WINDOW_DAYS, False
+    args = argv[2:]
+    while args:
+        arg = args.pop(0)
+        if arg == "--dry-run":
+            dry = True
+        elif arg == "--days" and args and args[0].isdigit() and 1 <= int(args[0]) <= SPEND_WINDOW_DAYS + 22:
+            days = int(args.pop(0))
+        else:
+            sys.stderr.write(CATCH_UP_USAGE)
+            return 2
+    now = time.time()
+    first = utc_day(now - (days - 1) * 86400)
+    since = now - now % 86400 - (days - 1) * 86400
+    root = os.path.join(config_home(), "projects")
+    if not os.path.isdir(root) or os.path.islink(root):
+        sys.stderr.write("no projects directory: %s\n" % root)
+        return 1
+    if not dry and not _spend_dirs_ok(True):
+        sys.stderr.write("the spend directory is not a directory: %s\n" % spend_dir())
+        return 1
+    table = price_table(load_config().get("prices"))
+    added, seen, total, unknown = 0, 0, 0.0, False
+    with os.scandir(root) as projects:
+        folders = sorted(p.path for p in projects if p.is_dir(follow_symlinks=False))
+    for folder in folders:
+        try:
+            with os.scandir(folder) as it:
+                names = sorted(
+                    (item.name, item.stat(follow_symlinks=False).st_mtime) for item in it
+                    if item.name.endswith(".jsonl") and item.is_file(follow_symlinks=False)
+                )
+        except OSError:
+            continue
+        for name, mtime in names:
+            session_id = name[: -len(".jsonl")]
+            if not SESSION_ID_RE.fullmatch(session_id):
+                continue
+            if os.path.lexists(os.path.join(spend_dir(), session_id + ".json")):
+                seen += 1
+                continue
+            transcript = os.path.join(folder, name)
+            if mtime < since and not os.path.isdir(transcript[: -len(".jsonl")]):
+                continue  # old, and no subagents that could be newer
+            try:
+                keys = ledger_files(transcript, time.time_ns())[0]
+            except OSError:
+                keys = []
+            paths = [transcript] + [_key_path(transcript[: -len(".jsonl")], key) for key in keys]
+            # A subagent can write after the main transcript went quiet.
+            for path in paths[1:]:
+                try:
+                    mtime = max(mtime, os.lstat(path).st_mtime)
+                except OSError:
+                    continue
+            if mtime < since:
+                continue
+            by_day, miss = scan_session(paths, table, utc_day(mtime))
+            unknown = unknown or miss
+            kept = {day: round(usd, 6) for day, usd in by_day.items() if day >= first}
+            if not kept:
+                continue
+            added += 1
+            total += sum(kept.values())
+            if dry:
+                continue
+            rec = {"v": SPEND_SCHEMA, "src": "scan", "last": round(min(USD_SANE, sum(by_day.values())), 6),
+                   "days": kept}
+            try:
+                spend_save(session_id, rec)
+                for day in kept:
+                    spend_mark(session_id, day)
+            except OSError as exc:
+                sys.stderr.write("cannot write %s: %s\n" % (session_id, exc))
+    if not dry:
+        try:
+            os.unlink(os.path.join(spend_dir(), SPEND_CACHE))  # the closed days changed
+        except OSError:
+            pass
+    sys.stdout.write(
+        "%s %d sessions, ~$%.2f, since %s (UTC). %d sessions already had a record.%s\n"
+        % ("would add" if dry else "added", added, total, first, seen,
+           " A model with no price counted as zero." if unknown else "")
+    )
+    if not dry:
+        totals = spend_totals(now, load_config()["reset_day"])
+        if totals:
+            sys.stdout.write("today ~$%.2f, last 7 days ~$%.2f, this period ~$%.2f (from %s)\n"
+                             % (totals["today"], totals["week"], totals["month"], totals["start"]))
+    return 0
+
+
+# --------------------------------------------------------------------------
 # main
 # --------------------------------------------------------------------------
 
@@ -2308,6 +3083,8 @@ def main(argv: list) -> int:
         return run_demo(argv)
     if arg == "--selftest":
         return run_selftest()
+    if arg == "catch-up":
+        return run_catch_up(argv)
     if arg in ("--version", "-V"):
         sys.stdout.write("bobby-statusline %s\n" % VERSION)
         return 0
