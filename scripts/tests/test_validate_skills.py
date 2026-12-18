@@ -167,6 +167,35 @@ class SkillMdTests(unittest.TestCase):
         problems = validate_skills.check_skill_md(path, self.root)
         self.assertTrue(any("max is 1024" in p.message for p in problems))
 
+    def test_description_over_400_warns_and_does_not_fail(self):
+        desc = "x" * 401
+        path = self._write_skill(
+            "wordy-desc", f"---\nname: wordy-desc\ndescription: {desc}\n---\n\nBody.\n"
+        )
+        self.assertEqual(validate_skills.check_skill_md(path, self.root), [])
+        warnings = validate_skills.warn_skill_md(path, self.root)
+        self.assertEqual(len(warnings), 1)
+        self.assertEqual(
+            str(warnings[0]),
+            "skills/wordy-desc/SKILL.md: warning: 'description' is 401 characters, "
+            "over the soft limit of 400",
+        )
+
+    def test_description_of_400_does_not_warn(self):
+        desc = "x" * 400
+        path = self._write_skill(
+            "even-desc", f"---\nname: even-desc\ndescription: {desc}\n---\n\nBody.\n"
+        )
+        self.assertEqual(validate_skills.warn_skill_md(path, self.root), [])
+
+    def test_description_over_cap_fails_and_does_not_also_warn(self):
+        desc = "x" * 1025
+        path = self._write_skill(
+            "huge-desc", f"---\nname: huge-desc\ndescription: {desc}\n---\n\nBody.\n"
+        )
+        self.assertTrue(validate_skills.check_skill_md(path, self.root))
+        self.assertEqual(validate_skills.warn_skill_md(path, self.root), [])
+
     def test_tab_character_in_frontmatter(self):
         path = self._write_skill(
             "has-tab",
@@ -860,6 +889,39 @@ class MainEntryPointTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 code = validate_skills.main([str(root)])
             self.assertEqual(code, 1)
+
+    def _wordy_repo(self, root: Path) -> None:
+        make_valid_repo(root)
+        desc = "x" * 450
+        write(
+            root / "skills" / "sample-skill" / "SKILL.md",
+            f"---\nname: sample-skill\ndescription: {desc}\n---\n\n# Sample Skill\n\nBody.\n",
+        )
+
+    def test_warning_prints_and_keeps_exit_code_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._wordy_repo(root)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = validate_skills.main([str(root)])
+            self.assertEqual(code, 0)
+            self.assertIn(
+                "skills/sample-skill/SKILL.md: warning: 'description' is 450 characters",
+                out.getvalue(),
+            )
+            self.assertIn("all checks passed", out.getvalue())
+
+    def test_warning_goes_to_stderr_with_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._wordy_repo(root)
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = validate_skills.main(["--json", str(root)])
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out.getvalue()), [])
+            self.assertIn("warning: 'description' is 450 characters", err.getvalue())
 
 
 if __name__ == "__main__":

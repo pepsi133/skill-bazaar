@@ -20,31 +20,27 @@ Each length below is the parsed `description` value from the SKILL.md frontmatte
 `disable-model-invocation: true` keeps its description out of context, and
 `templates/skill/` is not installed.
 
-The model-invocable skills total 6,309 characters. The five longest carry 3,630 of them,
-about 58%:
+The 15 model-invocable skills total 7,335 characters. The five longest carry 3,384 of
+them, about 46%:
 
 | Skill | Description length (characters) |
 |---|---|
-| `herd-delegation` | 843 |
 | `agent-delegation` | 760 |
 | `ontrak-adu218` | 723 |
 | `mikrotik-routeros` | 696 |
-| `herd-forge` | 608 |
+| `herd-delegation` | 622 |
+| `herd-forge` | 583 |
 
-The other six: `cavecrew` 553, `static-analysis-controls` 521, `herd-rigor` 472,
-`korad-ka3305p` 445, `caveman` 393, `limit-guard` 295. Left out because they are
-user-invoked only: `simple-english` 877, `caveman-commit` 347, `compress` 335,
-`caveman-review` 311, `ste` 297, `caveman-stats` 257, `caveman-help` 196.
+The other ten: `static-analysis-controls` 521, `headed-browser-listings` 497,
+`herd-rigor` 472, `korad-ka3305p` 445, `binary-build-diff` 352,
+`differential-device-testing` 346, `blind-analysis-hygiene` 346, `session-operator` 335,
+`adversarial-claim-review` 332, `limit-guard` 305. Left out because they are
+user-invoked only: `simple-english` 877, `ste` 297.
 
 That cost is paid on every session, on every host that enables these plugins, whether or
 not the session touches a relay box, a power supply, a router or a herd. Two of the
 skills (`ontrak-adu218`, `korad-ka3305p`) drive bench hardware that most sessions never
 see.
-
-An earlier version of this file listed `ontrak-adu218`, `mikrotik-routeros`,
-`herd-forge`, `herd-rigor` and `korad-ka3305p` as the five that carry most of the cost.
-That list was not the measured top five, and together they carry about 47% of the
-model-invocable total, not most of it.
 
 ## Proposed approach
 
@@ -54,8 +50,8 @@ Pick one of these per skill. They can mix.
    whether to load the skill: the device or subject, and the request shapes that should
    fire it. Move scope notes, exclusions and prerequisites into the body, which loads
    only on use. Target 300 characters or fewer.
-2. **Lower the house cap.** Add a soft limit to `scripts/validate-skills.py`, for example
-   a warning above 400 characters, so new skills stay short. Keep the hard 1024 cap.
+2. **Lower the house cap.** In place: `scripts/validate-skills.py` warns when a
+   description is over 400 characters, and the hard 1024 cap stays an error.
 3. **Make hardware-driver skills user-invoked only.** Set `disable-model-invocation: true`
    on `korad-ka3305p` and `ontrak-adu218`, so they load only when the user calls them by
    name. This costs auto-triggering. It is a Claude Code key, so AGENTS.md skill rule 11

@@ -23,6 +23,10 @@ Usage:
 Exit status is non-zero if any check fails. On failure, prints one
 `path: message` line per problem (or a JSON array of {path, message} objects
 with --json).
+
+A warning does not change the exit status. It prints as a
+`path: warning: message` line, on stdout, or on stderr with --json so the
+JSON array stays the problem list.
 """
 # ---------------------------------------------------------------------------
 # Open questions
@@ -57,6 +61,9 @@ ROADMAP_TYPES = {"skill", "mcp", "plugin", "meta"}
 BLOCK_SCALAR_HEADERS = (">-", ">", ">+", "|-", "|", "|+")
 LIST_ITEM_RE = re.compile(r"^-(\s|$)")
 DESCRIPTION_CAP = 1024
+# House style, a warning only: a SKILL.md description over this length still
+# passes, but it is likely carrying documentation that belongs in the body.
+DESCRIPTION_WARN = 400
 
 # A marketplace entry whose plugin lives in an outside repository. See "Plugin
 # Authoring Rules", rule 7, in AGENTS.md. Each form maps to its locator key.
@@ -322,6 +329,25 @@ def check_skill_md(path: Path, repo_root: Path) -> list[Problem]:
             )
 
     return problems
+
+
+def warn_skill_md(path: Path, repo_root: Path) -> list[Problem]:
+    """Non-failing checks for one SKILL.md. Each item is a warning, not a problem."""
+    warnings: list[Problem] = []
+    rel = str(path.relative_to(repo_root))
+    fields, _body, _problems = load_frontmatter(path)
+    if fields is None:
+        return warnings
+    description = fields.get("description")
+    if description is not None and DESCRIPTION_WARN < len(description) <= DESCRIPTION_CAP:
+        warnings.append(
+            Problem(
+                rel,
+                f"warning: 'description' is {len(description)} characters, "
+                f"over the soft limit of {DESCRIPTION_WARN}",
+            )
+        )
+    return warnings
 
 
 def _child_dirs(parent: Path) -> list[Path]:
@@ -779,10 +805,12 @@ def main(argv: list[str]) -> int:
 
     repo_root = Path(args.root).resolve()
     problems: list[Problem] = []
+    warnings: list[Problem] = []
 
     problems.extend(check_skill_dirs(repo_root))
     for skill_md in find_skill_md_files(repo_root):
         problems.extend(check_skill_md(skill_md, repo_root))
+        warnings.extend(warn_skill_md(skill_md, repo_root))
 
     problems.extend(check_component_files(repo_root))
     problems.extend(check_plugins(repo_root))
@@ -791,7 +819,11 @@ def main(argv: list[str]) -> int:
 
     if args.json:
         print(json.dumps([{"path": p.path, "message": p.message} for p in problems], indent=2))
+        for w in warnings:
+            print(str(w), file=sys.stderr)
     else:
+        for w in warnings:
+            print(str(w))
         for p in problems:
             print(str(p))
         if not problems:
