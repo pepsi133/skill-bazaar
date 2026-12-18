@@ -168,7 +168,8 @@ roadmap/{backlog,in-progress,done}/  — Idea tracking (kanban-style)
 - Every skill is **documented**: the `SKILL.md` itself serves as its documentation.
 - Before opening a PR, run the structural validator locally:
   `python3 scripts/validate-skills.py`. It checks `SKILL.md` frontmatter (`name` present, kebab-case,
-  matching its directory; `description` present and within the 1024-character cap), plugin
+  matching its directory; `description` present and within the 1024-character cap, with a
+  warning that does not fail the run when it is over 400 characters), plugin
   manifests, `.claude-plugin/marketplace.json` (each entry's `description` must equal its plugin manifest's; an entry
   that points at an outside repository follows plugin rule 7), roadmap frontmatter (which `roadmap/README.md`
   defines, not this file), and the rule that every file under `commands/` and `agents/` is
