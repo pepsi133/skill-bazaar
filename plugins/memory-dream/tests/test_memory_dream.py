@@ -216,6 +216,84 @@ class TestRender(Base):
         self.render([], notes=["the key is " + FAKE_TOKEN], expect=2)
 
 
+class TestNoSecretLeaves(Base):
+    """A detected secret never reaches stdout, stderr or a file that memory-dream writes.
+
+    The snapshot and the archive are copies of the user's own memory files, so they hold
+    what those files hold; every other file memory-dream writes must not.
+    """
+
+    def written(self):
+        out = {}
+        for root, _, files in os.walk(self.home):
+            parts = os.path.relpath(root, self.home).split(os.sep)
+            if "snapshots" in parts or "archive" in parts:
+                continue
+            for f in files:
+                out[os.path.join(root, f)] = slurp(os.path.join(root, f))
+        return out
+
+    def assert_clean(self, *outs, skip=()):
+        for out in outs:
+            self.assertNotIn(FAKE_TOKEN, out.stdout)
+            self.assertNotIn(FAKE_TOKEN, out.stderr)
+        for path, text in self.written().items():
+            if path not in skip:
+                self.assertNotIn(FAKE_TOKEN, text, path)
+
+    def test_scan_with_remember(self):
+        rem = os.path.join(self.tmp, ".remember")
+        os.makedirs(rem)
+        with open(os.path.join(rem, "now.md"), "w") as fh:
+            fh.write("api_key = " + FAKE_TOKEN + "\n")
+        out = self.run_cli("scan", "--memory-dir", self.mem, "--remember", rem)
+        self.assertEqual(json.loads(out.stdout)["remember"]["files"][0]["secret_hits"],
+                         [{"kind": "credential_assignment", "line": 1}, {"kind": "github_token", "line": 1}])
+        self.assert_clean(out)
+
+    def test_secret_in_a_file_name_is_withheld_from_the_proposal(self):
+        name = FAKE_TOKEN + ".md"
+        with open(os.path.join(self.mem, name), "w") as fh:
+            fh.write(fact(FAKE_TOKEN, "A fact under a bad name", "Nothing secret inside."))
+        out = self.run_cli("render", "--memory-dir", self.mem,
+                           self.payload([dict(ARCHIVE, files=[name])]))
+        proposal = json.loads(out.stdout)["proposal"]
+        text = slurp(proposal)
+        self.assertIn("BLOCKED D1", text)
+        self.assertIn("github_token in files[0] line 1", text)
+        self.assertNotIn(FAKE_TOKEN, text)
+        self.assert_clean(out)
+
+    def test_secret_in_an_invalid_item_is_not_quoted_back(self):
+        items = [dict(ARCHIVE, files=[FAKE_TOKEN + ".md"]),
+                 dict(REWRITE, target="../" + FAKE_TOKEN + ".md")]
+        out = self.render(items, expect=2)
+        self.assertIn("github_token in files[0] line 1", out.stderr)
+        self.assertIn("github_token in target line 1", out.stderr)
+        self.assert_clean(out)
+
+    def test_render_and_apply_with_secrets(self):
+        leak = dict(REWRITE, target="leaky.md", title="Tidy the leaky fact",
+                    content=fact("leaky", "A fact that holds a token", "token " + FAKE_TOKEN))
+        out_render = self.run_cli("render", "--memory-dir", self.mem, self.payload([leak, ARCHIVE]))
+        proposal = json.loads(out_render.stdout)["proposal"]
+        self.assertNotIn(FAKE_TOKEN, slurp(proposal))
+        self.tick(proposal, "D2")
+        # A hand edit puts a secret into a field that the structural check quotes back.
+        edited = slurp(proposal).replace('"old-board.md"', '"%s.md"' % FAKE_TOKEN)
+        with open(proposal, "w") as fh:
+            fh.write(edited)
+        out_dry = self.run_cli("apply", "--dry-run", proposal)
+        out_apply = self.run_cli("apply", proposal, expect=4)
+        summary = json.loads(out_apply.stdout)
+        self.assertEqual([b["id"] for b in summary["blocked"]], ["D2"])
+        wake_log = slurp(proposal)[len(edited):]
+        self.assertIn("## Wake log", wake_log)
+        self.assertNotIn(FAKE_TOKEN, wake_log)
+        # The proposal holds the secret only because the hand edit above put it there.
+        self.assert_clean(out_render, out_dry, out_apply, skip=(proposal,))
+
+
 class TestApply(Base):
     def test_only_ticked_items_apply(self):
         proposal = self.render([MERGE, ARCHIVE, REWRITE])
