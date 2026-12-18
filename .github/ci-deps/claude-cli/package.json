@@ -1,0 +1,8 @@
+{
+  "name": "skill-bazaar-ci-claude-cli",
+  "private": true,
+  "description": "Pins the Claude Code CLI that the plugin checks in .github/workflows/claude-plugin.yml run. Not shipped.",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.352"
+  }
+}

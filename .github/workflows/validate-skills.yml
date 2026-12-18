@@ -5,7 +5,7 @@
 # runs its own unit tests, and syntax-checks every shell script under
 # plugins/ and scripts/. See scripts/validate-skills.py for exactly what is
 # checked, and for what this deliberately does not check (no security scanning
-# here).
+# here: see security.yml, claude-plugin.yml, scorecard.yml and SECURITY.md).
 # ============================================================================
 
 name: Validate Skills

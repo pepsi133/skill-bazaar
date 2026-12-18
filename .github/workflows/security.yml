@@ -1,0 +1,187 @@
+# ============================================================================
+# Security scanning: shell, Python, skill text, skill-tree file shapes
+# ============================================================================
+# The structural checks live in validate-skills.yml. This file checks whether
+# valid content is also safe. See SECURITY.md for what each job covers and
+# what it does not cover.
+#
+# Every tool is pinned: actions by commit SHA, Python tools by hashed lock
+# files under .github/ci-deps/. Dependabot proposes the bumps.
+# ============================================================================
+
+name: Security
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 5 * * 1" # weekly, picks up new rules in pinned tools after a bump
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install ShellCheck (hash-locked)
+        run: python -m pip install --require-hashes --no-deps -r .github/ci-deps/shellcheck/requirements.txt
+
+      - name: Run ShellCheck on tracked shell scripts
+        run: |
+          set -euo pipefail
+          # Tracked *.sh files, plus tracked files without the suffix whose
+          # shebang names sh, bash, dash or ksh (hooks, bin/ launchers).
+          mapfile -t scripts < <(
+            {
+              git ls-files -z -- '*.sh' | tr '\0' '\n'
+              git ls-files -z | while IFS= read -r -d '' f; do
+                case "$f" in *.sh) continue ;; esac
+                [ -f "$f" ] || continue
+                head -n 1 -- "$f" 2>/dev/null | grep -qE '^#!.*[/ ](ba|da|k)?sh([[:space:]]|$)' && printf '%s\n' "$f"
+              done
+            } | sort -u
+          )
+          if [ "${#scripts[@]}" -eq 0 ]; then
+            echo "::error::No shell scripts found. The file discovery is broken."
+            exit 1
+          fi
+          printf 'Checking %s\n' "${scripts[@]}"
+          shellcheck --version
+          # Severity warning and above fails the job. Notes and style hints
+          # print as annotations only.
+          status=0
+          shellcheck -f gcc "${scripts[@]}" \
+            | sed -E 's/^([^:]+):([0-9]+):([0-9]+): (error|warning|note): (.*)$/::\4 file=\1,line=\2,col=\3::\5/; s/^::note /::notice /' || true
+          shellcheck -S warning "${scripts[@]}" > /dev/null || status=$?
+          exit "$status"
+
+  bandit:
+    name: Bandit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install Bandit (hash-locked)
+        run: python -m pip install --require-hashes --no-deps -r .github/ci-deps/bandit/requirements.txt
+
+      - name: Report medium and high findings as SARIF
+        run: bandit -r . -x ./.git -ll -f sarif -o bandit.sarif --exit-zero
+
+      - name: Upload SARIF to code scanning
+        # A pull request from a fork gets a read-only token and cannot upload.
+        if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: bandit.sarif
+          category: bandit
+
+      - name: Fail on high severity, medium or high confidence
+        run: bandit -r . -x ./.git -lll -ii
+
+  skill-scan:
+    name: Skill text scan (offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install cisco-ai-skill-scanner (hash-locked)
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/skill-scanner"
+          "$RUNNER_TEMP/skill-scanner/bin/python" -m pip install --require-hashes --no-deps \
+            -r .github/ci-deps/skill-scanner/requirements.txt
+
+      - name: Scan skills and plugins with no network
+        # The repo egress policy (AGENTS.md) forbids sending repo content to a
+        # service the author chose. The scanner runs only its offline
+        # analyzers (static rules, YARA, pipeline taint, behavioral dataflow).
+        # The LLM, VirusTotal, AI Defense and OSV analyzers stay off, and the
+        # scan runs in a network namespace with no interface but loopback, so
+        # a future release that tries to call out fails instead of sending.
+        run: |
+          set -euo pipefail
+          scanner="$RUNNER_TEMP/skill-scanner/bin/skill-scanner"
+          offline() { sudo unshare --net -- sudo -u "$(id -un)" -- "$@"; }
+          # Proof that the namespace has no route out: the namespace starts,
+          # and "lo" is its only interface. A failure to start stops the step.
+          links=$(offline ip -o link show)
+          echo "$links"
+          if [ "$(printf '%s\n' "$links" | grep -c .)" -ne 1 ] || ! printf '%s\n' "$links" | grep -q ': lo:'; then
+            echo "::error::The offline namespace has an interface other than lo."
+            exit 1
+          fi
+          for tree in skills plugins; do
+            offline "$scanner" scan-all "$tree" --recursive --use-behavioral \
+              --format summary --format sarif --output-sarif "skill-scan-$tree.sarif" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Upload SARIF for skills/
+        if: always() && hashFiles('skill-scan-skills.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: skill-scan-skills.sarif
+          category: skill-scanner-skills
+
+      - name: Upload SARIF for plugins/
+        if: always() && hashFiles('skill-scan-plugins.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: skill-scan-plugins.sarif
+          category: skill-scanner-plugins
+
+  skill-trees:
+    name: No test or build files in skill trees
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Reject scanner-blind file shapes inside skill trees
+        run: python3 scripts/check-skill-trees.py

@@ -16,7 +16,7 @@ remote="${1:-origin}"
 url="${2:-}"
 
 commits=""
-while read -r local_ref local_sha remote_ref remote_sha; do
+while read -r _ local_sha _ remote_sha; do
     [ -n "${local_sha:-}" ] || continue
     # An all-zero local sha deletes a remote branch. Nothing becomes public.
     case "$local_sha" in *[!0]*) ;; *) continue ;; esac
