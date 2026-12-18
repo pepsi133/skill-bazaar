@@ -2,12 +2,14 @@
 
 import json
 import os
+import shutil
 import stat
+import subprocess
 import time
 import unittest
 from unittest import mock
 
-from lgtest import NOW, TempHome, cache, config, gate, state
+from lgtest import CLI_PATH, NOW, TempHome, cache, config, gate, state
 
 FIVE = "five_hour"
 SEVEN = "seven_day"
@@ -406,6 +408,27 @@ class TestExemptions(unittest.TestCase):
         ):
             self.assertTrue(gate.is_exempt("Bash", {"command": cmd}), cmd)
 
+    def test_overrides_in_both_scopes_are_exempt(self):
+        """A paused session must be able to carry out the override the user
+        confirmed, in either scope; the rule about confirmation is in the deny
+        text, because the gate cannot see the user."""
+        for cmd in (
+            "limit-guard off",
+            "limit-guard on",
+            "limit-guard off --session",
+            "limit-guard on --session",
+            "  limit-guard off   --session  ",
+        ):
+            self.assertTrue(gate.is_exempt("Bash", {"command": cmd}), cmd)
+        root = "/home/u/.claude/plugins/cache/mkt/limit-guard/1.0"
+        with mock.patch.dict(os.environ, {"CLAUDE_PLUGIN_ROOT": root}):
+            self.assertTrue(
+                gate.is_exempt("Bash", {"command": root + "/bin/limit-guard off --session"})
+            )
+            self.assertFalse(
+                gate.is_exempt("Bash", {"command": "/tmp/evil/limit-guard off --session"})
+            )
+
     def test_resume_is_not_exempt(self):
         """A paused model that can run `limit-guard resume` clears its own
         pause and carries on. Resuming is the human's move."""
@@ -465,8 +488,12 @@ class TestExemptions(unittest.TestCase):
             "limit-guard status # then anything",
             "evil;path/limit-guard status",
             "limit-guard resume",
-            "limit-guard off",
-            "limit-guard on",
+            "limit-guard off; rm -rf ~",
+            "limit-guard off --session && rm -rf ~",
+            "limit-guard off --session --session",
+            "limit-guard off --session=abc",
+            "limit-guard off --sessionx",
+            "limit-guard on --session $(id)",
             "limit-guard status extra",
             "limit-guard" + " " * 300 + "status",
         ):
@@ -693,6 +720,335 @@ class TestGateProcess(TempHome):
         )
         entry = json.loads(self.read("log.jsonl").strip().splitlines()[0])
         self.assertEqual(entry["agent_type"], "Explore")
+
+
+SID_A = "11111111-aaaa-4aaa-8aaa-111111111111"
+SID_B = "22222222-bbbb-4bbb-8bbb-222222222222"
+
+
+class TestOverrides(TempHome):
+    """Per-session and global overrides, through the real CLI and gate."""
+
+    def read_payload(self, sid, tool="Read", tool_input=None):
+        return {
+            "session_id": sid,
+            "hook_event_name": "PreToolUse",
+            "tool_name": tool,
+            "tool_input": tool_input if tool_input is not None else {"file_path": "/x"},
+        }
+
+    def bash(self, sid, command):
+        return self.read_payload(sid, "Bash", {"command": command})
+
+    def paused_for(self, seconds=600):
+        until = time.time() + seconds
+        self.paused_now(until=until)
+        self.hot_cache()
+        return until
+
+    def test_session_override_allows_only_that_session(self):
+        until = self.paused_for()
+        self.assertIsNotNone(self.decision(self.read_payload(SID_A)))
+        rc, out, err = self.run_cli("off", "--session", env={"CLAUDE_CODE_SESSION_ID": SID_A})
+        self.assertEqual(rc, 0, err)
+        self.assertIn("scope SESSION", out)
+        self.assertIn(SID_A, out)
+        self.assertIsNone(self.decision(self.read_payload(SID_A)), "A must pass")
+        self.assertIsNotNone(self.decision(self.read_payload(SID_B)), "B must stay paused")
+        self.assertIsNotNone(self.decision(self.read_payload("")), "no id: still paused")
+        stored = json.loads(self.read(os.path.join("sessions", SID_A + ".json")))
+        self.assertEqual(stored["session_id"], SID_A)
+        self.assertAlmostEqual(stored["until"], until, delta=1)
+        self.assertTrue(json.loads(self.read("state.json"))["paused"], "pause kept")
+        self.assertIn("session_override_allow", self.read("log.jsonl"))
+        mode = stat.S_IMODE(os.stat(self.p(os.path.join("sessions", SID_A + ".json"))).st_mode)
+        self.assertEqual(mode, 0o600)
+
+    def test_the_override_commands_pass_the_gate_while_paused(self):
+        self.paused_for()
+        for cmd in ("limit-guard off --session", "limit-guard off",
+                    "limit-guard on --session", "limit-guard on"):
+            self.assertIsNone(self.decision(self.bash(SID_A, cmd)), cmd)
+        for cmd in ("limit-guard resume", "limit-guard off --session; ls", "ls"):
+            self.assertIsNotNone(self.decision(self.bash(SID_A, cmd)), cmd)
+
+    def test_session_override_expires_with_the_pause(self):
+        self.paused_for(600)
+        self.run_cli("off", "--session", env={"CLAUDE_CODE_SESSION_ID": SID_A})
+        path = os.path.join("sessions", SID_A + ".json")
+        stored = json.loads(self.read(path))
+        stored["until"] = time.time() - 1
+        self.write(path, stored)
+        self.assertIsNotNone(
+            self.decision(self.read_payload(SID_A)), "an expired override must not allow"
+        )
+
+    def test_session_override_without_a_pause_lasts_until_the_five_hour_reset(self):
+        resets = time.time() + 1234
+        self.write(
+            "rate_limits.json",
+            {"captured_at": int(time.time()),
+             "rate_limits": {"five_hour": {"used_percentage": 50, "resets_at": resets}}},
+        )
+        self.run_cli("off", "--session", env={"CLAUDE_CODE_SESSION_ID": SID_A})
+        stored = json.loads(self.read(os.path.join("sessions", SID_A + ".json")))
+        self.assertAlmostEqual(stored["until"], resets, delta=1)
+
+    def test_session_override_until_is_capped(self):
+        cfg = config()
+        far = gate.session_override_until(
+            None, state(paused=True, until=NOW + 10**9), cfg, NOW
+        )
+        self.assertEqual(far, NOW + cfg["MAX_SEVEN_DAY_HORIZON_S"])
+        none = gate.session_override_until(None, state(), cfg, NOW)
+        self.assertEqual(none, NOW + gate.SESSION_DEFAULT_S)
+        bogus = cache(five_hour=(10, NOW + 10**6))
+        self.assertEqual(
+            gate.session_override_until(bogus, state(), cfg, NOW), NOW + gate.SESSION_DEFAULT_S
+        )
+
+    def test_on_session_ends_it_early(self):
+        self.paused_for()
+        env = {"CLAUDE_CODE_SESSION_ID": SID_A}
+        self.run_cli("off", "--session", env=env)
+        self.assertIsNone(self.decision(self.read_payload(SID_A)))
+        rc, out, err = self.run_cli("on", "--session", env=env)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("cleared", out)
+        self.assertIsNotNone(self.decision(self.read_payload(SID_A)))
+        rc, out, _ = self.run_cli("on", "--session", env=env)
+        self.assertIn("had no override", out)
+
+    def test_session_scope_needs_a_session_id(self):
+        for sub in ("off", "on"):
+            rc, out, err = self.run_cli(sub, "--session")
+            self.assertEqual(rc, 1, sub)
+            self.assertIn("no session id", err)
+        self.assertFalse(os.path.exists(self.p("sessions")))
+        self.assertFalse(os.path.exists(self.p("override")))
+
+    def test_a_hostile_session_id_is_refused(self):
+        before = sorted(os.listdir(self.statedir))
+        for sid in ("../override", "a/b", "..", "x" * 200, "a b", "../../x"):
+            rc, out, err = self.run_cli("off", "--session", env={"CLAUDE_CODE_SESSION_ID": sid})
+            self.assertEqual(rc, 1, sid)
+            self.assertIn("no session id", err)
+        self.assertEqual(sorted(os.listdir(self.statedir)), before, "nothing written")
+        self.assertEqual(os.listdir(self.tmp), ["home"], "nothing written outside")
+        self.paused_for()
+        self.assertIsNotNone(self.decision(self.read_payload("../override")))
+
+    def test_a_symlinked_sessions_dir_is_refused(self):
+        victim = os.path.join(self.tmp, "victim")
+        os.makedirs(victim)
+        os.symlink(victim, self.p("sessions"))
+        rc, out, err = self.run_cli("off", "--session", env={"CLAUDE_CODE_SESSION_ID": SID_A})
+        self.assertEqual(rc, 1)
+        self.assertEqual(os.listdir(victim), [])
+
+    def test_a_planted_session_file_never_turns_into_an_allow(self):
+        """The gate fails open on internal errors. A lookup error in the
+        session override must not reach that path: a symlinked, unreadable or
+        non-regular session file means no override, and the pause holds."""
+        self.paused_for()
+        sessions = self.p("sessions")
+        target = os.path.join(sessions, SID_A + ".json")
+        good = json.dumps({"session_id": SID_A, "set_at": int(time.time()),
+                           "until": time.time() + 600, "pause_since": 0})
+        decoy = os.path.join(self.tmp, "decoy.json")
+        with open(decoy, "w") as fh:
+            fh.write(good)
+
+        os.makedirs(sessions, mode=0o700)
+        os.symlink(decoy, target)
+        self.assertIsNotNone(self.decision(self.read_payload(SID_A)), "symlinked file")
+        os.unlink(target)
+
+        os.mkfifo(target)
+        self.assertIsNotNone(self.decision(self.read_payload(SID_A)), "FIFO")
+        os.unlink(target)
+
+        if os.geteuid() != 0:
+            with open(target, "w") as fh:
+                fh.write(good)
+            os.chmod(target, 0)
+            self.assertIsNotNone(self.decision(self.read_payload(SID_A)), "mode 000")
+            os.chmod(target, 0o600)
+            os.unlink(target)
+
+        os.rmdir(sessions)
+        linked = os.path.join(self.tmp, "linked-sessions")
+        os.makedirs(linked)
+        shutil.copy(decoy, os.path.join(linked, SID_A + ".json"))
+        os.symlink(linked, sessions)
+        self.assertIsNotNone(self.decision(self.read_payload(SID_A)), "symlinked dir")
+        self.assertIn("session_override_error", self.read("log.jsonl"))
+
+    def test_a_forged_far_expiry_is_not_honoured(self):
+        self.paused_for()
+        os.makedirs(self.p("sessions"), mode=0o700)
+        for forged in (
+            {"session_id": SID_A, "set_at": int(time.time()), "until": 1e12},
+            {"session_id": SID_A, "set_at": 1, "until": time.time() + 600},
+        ):
+            self.write(os.path.join("sessions", SID_A + ".json"), forged)
+            self.assertIsNotNone(self.decision(self.read_payload(SID_A)), forged)
+        self.write(os.path.join("sessions", SID_B + ".json"),
+                   {"session_id": SID_A, "set_at": int(time.time()), "until": time.time() + 600})
+        self.assertIsNotNone(
+            self.decision(self.read_payload(SID_B)), "a file naming another session"
+        )
+
+    def test_an_override_does_not_carry_into_a_new_pause(self):
+        """Override, then the pause ends early and a new one starts before the
+        old reset time: the old yes must not cover the new pause."""
+        self.paused_for(3000)
+        self.run_cli("off", "--session", env={"CLAUDE_CODE_SESSION_ID": SID_A})
+        self.assertIsNone(self.decision(self.read_payload(SID_A)))
+        self.run_cli("resume")
+        self.hot_cache()
+        out = self.decision(self.read_payload(SID_A))
+        self.assertIsNotNone(out, "the new pause must hold")
+        self.assertTrue(json.loads(self.read("state.json"))["paused"])
+        rc, status, _ = self.run_cli("status", env={"CLAUDE_CODE_SESSION_ID": SID_A})
+        self.assertIn("this session: %s — no override; the pause applies" % SID_A, status)
+
+    def test_an_override_taken_before_a_pause_covers_it(self):
+        self.write(
+            "rate_limits.json",
+            {"captured_at": int(time.time()),
+             "rate_limits": {"five_hour": {"used_percentage": 50,
+                                           "resets_at": time.time() + 3000}}},
+        )
+        self.run_cli("off", "--session", env={"CLAUDE_CODE_SESSION_ID": SID_A})
+        self.hot_cache()
+        self.assertIsNone(self.decision(self.read_payload(SID_A)))
+        self.assertIsNotNone(self.decision(self.read_payload(SID_B)))
+
+    def test_the_gate_takes_the_session_id_from_the_hook_input_only(self):
+        self.paused_for()
+        self.run_cli("off", "--session", env={"CLAUDE_CODE_SESSION_ID": SID_A})
+        payload = self.read_payload(SID_A)
+        del payload["session_id"]
+        self.assertIsNotNone(
+            self.decision(payload, env={"CLAUDE_CODE_SESSION_ID": SID_A}),
+            "no session_id in the hook input means no session override",
+        )
+
+    def test_status_with_disabled_says_so(self):
+        self.paused_for()
+        rc, out, _ = self.run_cli(
+            "status", env={"CLAUDE_CODE_SESSION_ID": SID_A, "LIMIT_GUARD_DISABLED": "1"}
+        )
+        self.assertIn("this session: %s — allowed (DISABLED=1" % SID_A, out)
+
+    def test_unknown_option_is_refused(self):
+        for args in (("off", "--sesion"), ("on", "--all"), ("off", "--session", "x")):
+            rc, out, err = self.run_cli(*args)
+            self.assertEqual(rc, 2, args)
+        self.assertFalse(os.path.exists(self.p("override")))
+
+    def test_global_off_allows_every_session_until_on(self):
+        self.paused_for()
+        rc, out, err = self.run_cli("off")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("scope GLOBAL", out)
+        for sid in (SID_A, SID_B, ""):
+            self.assertIsNone(self.decision(self.read_payload(sid)), sid)
+        rc, out, err = self.run_cli("on")
+        self.assertEqual(rc, 0, err)
+        for sid in (SID_A, SID_B):
+            self.assertIsNotNone(self.decision(self.read_payload(sid)), sid)
+
+    def test_global_on_leaves_session_overrides_alone(self):
+        self.paused_for()
+        self.run_cli("off", "--session", env={"CLAUDE_CODE_SESSION_ID": SID_A})
+        self.run_cli("off")
+        rc, out, _ = self.run_cli("on")
+        self.assertIn("1 session override(s) still active", out)
+        self.assertIsNone(self.decision(self.read_payload(SID_A)))
+        self.assertIsNotNone(self.decision(self.read_payload(SID_B)))
+
+    def test_status_shows_each_scope(self):
+        self.paused_for()
+        rc, out, _ = self.run_cli("status", env={"CLAUDE_CODE_SESSION_ID": SID_B})
+        self.assertIn("override (global): off", out)
+        self.assertIn("override (session): none", out)
+        self.assertIn("this session: %s — no override; the pause applies" % SID_B, out)
+        self.run_cli("off", "--session", env={"CLAUDE_CODE_SESSION_ID": SID_A})
+        rc, out, _ = self.run_cli("status", env={"CLAUDE_CODE_SESSION_ID": SID_A})
+        self.assertEqual(rc, 0)
+        self.assertRegex(out, r"override \(session\): %s until .* — this session" % SID_A)
+        self.assertIn("this session: %s — allowed (session override until" % SID_A, out)
+        rc, out, _ = self.run_cli("status", env={"CLAUDE_CODE_SESSION_ID": SID_B})
+        self.assertIn("override (session): %s until" % SID_A, out)
+        self.assertNotIn("— this session", out)
+        self.run_cli("off")
+        rc, out, _ = self.run_cli("status")
+        self.assertIn("override (global): ACTIVE — every session on this machine", out)
+        self.assertNotIn("this session:", out, "no session id, no per-session verdict")
+
+    def test_status_prunes_long_expired_overrides_only(self):
+        os.makedirs(self.p("sessions"), mode=0o700)
+        old = {"session_id": SID_A, "set_at": 1, "until": time.time() - 2 * 3600}
+        recent = {"session_id": SID_B, "set_at": 1, "until": time.time() - 60}
+        self.write(os.path.join("sessions", SID_A + ".json"), old)
+        self.write(os.path.join("sessions", SID_B + ".json"), recent)
+        rc, out, _ = self.run_cli("status")
+        self.assertNotIn(SID_A, out)
+        self.assertNotIn(SID_B, out, "an expired override is not shown as active")
+        self.assertFalse(os.path.exists(self.p(os.path.join("sessions", SID_A + ".json"))))
+        self.assertTrue(os.path.exists(self.p(os.path.join("sessions", SID_B + ".json"))))
+
+    def test_concurrent_writers_never_tear_or_lose_an_override(self):
+        """Twelve sessions set their overrides at once, two of them twice, while
+        the global override is toggled. Every file must be whole JSON for its
+        own session, and no temp file may be left behind."""
+        self.paused_for()
+        sids = ["%08d-cccc-4ccc-8ccc-%012d" % (i, i) for i in range(12)]
+        procs = []
+        for sid in sids + sids[:2]:
+            procs.append(subprocess.Popen(
+                ["bash", CLI_PATH, "off", "--session"],
+                env={**self.env, "CLAUDE_CODE_SESSION_ID": sid},
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            ))
+        for sub in ("off", "on", "off"):
+            procs.append(subprocess.Popen(
+                ["bash", CLI_PATH, sub], env=self.env,
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            ))
+        for proc in procs:
+            _, err = proc.communicate(timeout=60)
+            self.assertEqual(proc.returncode, 0, err)
+        names = sorted(os.listdir(self.p("sessions")))
+        self.assertEqual(names, sorted(s + ".json" for s in sids))
+        for sid in sids:
+            stored = json.loads(self.read(os.path.join("sessions", sid + ".json")))
+            self.assertEqual(stored["session_id"], sid)
+        leftovers = [n for n in os.listdir(self.statedir) if n.startswith(".lg-tmp-")]
+        leftovers += [n for n in names if n.startswith(".lg-tmp-")]
+        self.assertEqual(leftovers, [])
+        for sid in sids:
+            self.assertIsNone(self.decision(self.read_payload(sid)), sid)
+
+    def test_the_deny_text_states_the_rule_and_both_scopes(self):
+        for st in (
+            {"paused": True, "since": 1, "until": 2 ** 40, "window": "five_hour"},
+            {"paused": True, "since": 1, "until": 2 ** 40, "window": "seven_day",
+             "manual": True},
+            {"paused": True, "since": 1, "until": 2 ** 40, "window": "seven_day",
+             "manual": True, "notified": True},
+        ):
+            self.write("state.json", st)
+            out = self.decision(self.read_payload(SID_A))
+            reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+            self.assertIn("`limit-guard off --session` lets THIS session", reason)
+            self.assertIn("`limit-guard off` lets EVERY session", reason)
+            self.assertIn("only after the user has explicitly confirmed that scope", reason)
+            self.assertIn("tell the user which scope you used", reason)
+            self.assertNotIn("limit-guard resume", reason)
+            self.assertNotIn(SID_A, reason, "nothing from the payload is echoed")
 
 
 class TestNotificationLogger(TempHome):

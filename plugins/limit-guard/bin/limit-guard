@@ -6,8 +6,17 @@
 #   limit-guard resume     clear a pause (the escape hatch for manual mode)
 #   limit-guard install    print the settings.json snippet to install by hand
 #   limit-guard selftest   run the decision function over built-in fixtures
-#   limit-guard off        allow everything until `limit-guard on`
-#   limit-guard on         remove the override
+#   limit-guard off        GLOBAL override: every session on this machine is
+#                          allowed until `limit-guard on`
+#   limit-guard on         remove the global override
+#   limit-guard off --session
+#                          SESSION override: only the Claude Code session that
+#                          runs it is allowed, until its window resets
+#   limit-guard on --session
+#                          remove this session's override
+#
+# A session runs `off` in either scope only after the user has explicitly
+# confirmed that scope in that session, and then tells the user which one ran.
 #
 # `install` deliberately only PRINTS. Nothing here edits settings.json: that
 # file is the user's, and a plugin that rewrites it is a plugin you cannot
@@ -48,23 +57,19 @@ case "${1:-status}" in
   resume)   exec "$PY" "$GATE" --resume ;;
   selftest) exec "$PY" "$GATE" --selftest ;;
   version|--version|-V) exec "$PY" "$GATE" --version ;;
-  off)
-    check_state_dir
-    mkdir -p -m 700 "$STATE_DIR"
-    if [ -L "$STATE_DIR/override" ]; then
-      echo "limit-guard: override is a symlink, refusing" >&2; exit 1
-    fi
-    : > "$STATE_DIR/override"
-    chmod 600 "$STATE_DIR/override"
-    echo "limit-guard: gate disabled (override set). Re-enable with: limit-guard on"
-    ;;
-  on)
+  off|on)
     check_state_dir
     if [ -L "$STATE_DIR/override" ]; then
       echo "limit-guard: override is a symlink, refusing" >&2; exit 1
     fi
-    rm -f "$STATE_DIR/override"
-    echo "limit-guard: gate enabled."
+    if [ "$#" -gt 2 ]; then
+      echo "limit-guard: too many arguments" >&2; exit 2
+    fi
+    case "${2:-}" in
+      "")        exec "$PY" "$GATE" "--override-${1}" ;;
+      --session) exec "$PY" "$GATE" "--session-${1}" ;;
+      *) echo "limit-guard: unknown option '${2}' (only --session)" >&2; exit 2 ;;
+    esac
     ;;
   install)
     cat <<EOF

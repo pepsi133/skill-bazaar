@@ -74,6 +74,9 @@ class TempHome(unittest.TestCase):
         for key in list(self.env):
             if key.startswith("LIMIT_GUARD_") and key != "LIMIT_GUARD_HOME":
                 del self.env[key]
+        # The suite may itself run inside a Claude Code session, whose id would
+        # otherwise leak into every CLI call. Tests that need one pass it.
+        self.env.pop("CLAUDE_CODE_SESSION_ID", None)
         self._saved = dict(os.environ)
         os.environ.clear()
         os.environ.update(self.env)
