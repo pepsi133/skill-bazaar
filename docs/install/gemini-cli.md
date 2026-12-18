@@ -1,8 +1,8 @@
-# Installing Skills — Antigravity / Gemini
+# Installing Skills — Gemini CLI
 
 ## Prerequisites
 
-- [Antigravity IDE](https://antigravity.google) or Gemini CLI installed
+- Gemini CLI installed
 
 ## Installation
 

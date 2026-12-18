@@ -1,8 +1,9 @@
 # Standalone Skills
 
-Cross-tool portable skills — the core of this marketplace. Each one is a plain
-[SKILL.md](https://agentskills.io/specification) folder that any compatible agent can
-consume by clone + symlink, and is *also* packaged as a single-skill Claude Code plugin.
+Standalone skills, the core of this marketplace. Each one is packaged as a single-skill
+Claude Code plugin. The folder stays a plain
+[SKILL.md](https://agentskills.io/specification) folder, so it also works by clone +
+symlink.
 
 ## Directory structure
 
@@ -21,6 +22,15 @@ skills/
 tool expects. Claude Code loads a root `SKILL.md` as the plugin's single skill, and the
 manifest declares `"skills": ["."]` to say so explicitly rather than relying on the
 fallback (Claude Code ≥ 2.1.221; older versions rejected `"."`, use `"./"` there).
+
+## Frontmatter limits
+
+| Field | Limit |
+|---|---|
+| `name` | Required. At most 64 characters. Lowercase letters, digits and single hyphens (kebab-case). Equal to the directory name. |
+| `description` | Required. At most 1024 characters, a house cap stricter than the platform's 1536. Says what the skill does and when an agent uses it. |
+
+`scripts/validate-skills.py` checks both limits.
 
 ## The two-manifest rule
 
@@ -55,5 +65,4 @@ claude plugin marketplace add pepsi133/skill-bazaar
 claude plugin install my-skill@skill-bazaar
 ```
 
-Or use one of the clone + symlink routes in [docs/install/](../docs/install/), which work
-with Antigravity/Gemini, OpenCode, Cursor, and Claude Code alike.
+Or use one of the clone + symlink routes in [docs/install/](../docs/install/).

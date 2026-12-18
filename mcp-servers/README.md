@@ -1,6 +1,6 @@
 # MCP Server Configurations
 
-Shared, cross-tool MCP (Model Context Protocol) server configurations.
+Shared MCP (Model Context Protocol) server configurations for Claude Code.
 
 ## Format
 
@@ -20,14 +20,10 @@ Each server config uses the standard `mcpServers` JSON format:
 }
 ```
 
-## Cross-tool compatibility
+## Where Claude Code reads it
 
-This format is recognized by:
-- **Claude Code** — reads from `.mcp.json` or project config
-- **Antigravity/Gemini** — reads the `mcpServers` key in `~/.gemini/settings.json` (or project-scoped `.gemini/settings.json`)
-- **Cursor** — reads from `.cursor/mcp.json`
-- **OpenCode** — reads from `opencode.json` `mcpServers` section
-- **Most MCP-speaking agents**
+Claude Code reads this format from `.mcp.json` or project config. Most other
+MCP-speaking agents read the same `mcpServers` format.
 
 ## Rules
 

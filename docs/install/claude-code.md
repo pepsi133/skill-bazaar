@@ -39,9 +39,8 @@ claude plugin marketplace add pepsi133/skill-bazaar
 # Then install entries by name:
 claude plugin install mikrotik-routeros@skill-bazaar  # MikroTik RouterOS design, config, audit and troubleshooting
 claude plugin install agent-delegation@skill-bazaar   # Protocol for briefing a subagent that cannot ask you mid-run
-claude plugin install caveman@skill-bazaar            # Vendored, pinned caveman: ultra-compressed replies, ~75% fewer output tokens
 claude plugin install limit-guard@skill-bazaar        # Pause a session before it burns the 5-hour or 7-day usage window, resume after the reset
-claude plugin install ste@skill-bazaar                # Simple Technical English bridged to caveman; toggle with /ste:ste on|off|status
+claude plugin install ste@skill-bazaar                # Simple Technical English, bridged to upstream caveman if installed; toggle with /ste:ste on|off|status
 claude plugin install korad-ka3305p@skill-bazaar      # Drive a Korad KA3305P power supply through the korad CLI (install the tool from iot-lab)
 ```
 

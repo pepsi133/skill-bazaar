@@ -3,8 +3,8 @@
 # vendor-sync.sh — report drift between a vendored plugin and an upstream commit.
 #
 #   usage: scripts/vendor-sync.sh <plugin-dir> [<sha>]
-#   e.g.   scripts/vendor-sync.sh plugins/caveman
-#          scripts/vendor-sync.sh plugins/caveman df2ccd85c94ec3c8289cb62ac020d241ccfb0c60
+#   e.g.   scripts/vendor-sync.sh plugins/ste
+#          scripts/vendor-sync.sh plugins/ste <sha>
 #
 # THIS SCRIPT NEVER APPLIES ANYTHING. It prints diffs and exits non-zero; a human reads
 # them, applies changes by hand, re-runs the plugin's security review, and updates
@@ -139,7 +139,7 @@ is_modified() {
 }
 
 # An excluded entry matches the path itself or anything beneath it, so a directory-level
-# decision ("never vendor skills/caveman-setup") keeps covering files added to it later.
+# decision ("never vendor skills/setup") keeps covering files added to it later.
 is_excluded() {
   local p=$1 e
   for e in ${VEXCLUDED+"${VEXCLUDED[@]}"}; do
@@ -263,9 +263,9 @@ if [ ${#VDIRS[@]} -gt 0 ]; then
 fi
 
 # ---------------------------------------------------- 4. license reclassification guard
-# Upstream may relicense a directory (caveman's LICENSING.md moves engine-linked modules to
-# BSL-1.1, and says NEW engine-linked modules default to BSL). Redistributing a BSL file in
-# this marketplace is exactly what its Additional Use Grant withholds, so refuse outright.
+# Upstream may relicense a directory: a LICENSING.md can move some modules to BSL-1.1, and
+# can say that new modules of that kind default to BSL. Redistributing a BSL file in this
+# marketplace is exactly what its Additional Use Grant withholds, so refuse outright.
 if "${G[@]}" cat-file -e "$TARGET_SHA:LICENSING.md" 2>/dev/null; then
   printf '\n--- license guard (upstream LICENSING.md) ---\n'
   bsl_hit=0

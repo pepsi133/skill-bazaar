@@ -1,20 +1,20 @@
 # AGENTS.md — Project Rules for AI Agents
 
-This file follows the [AGENTS.md standard](https://agents-md.org) and is read by
-Claude Code, Antigravity/Gemini, Cursor, OpenCode, and other compatible tools.
+This file follows the [AGENTS.md standard](https://agents-md.org). The marketplace
+targets Claude Code.
 
 ---
 
 ## Repository Overview
 
-This is a **curated marketplace** of AI agent skills, MCP server configs, and
-plugin packages. The repo is designed for cross-tool interoperability — every
-skill must work with any SKILL.md-compatible agent.
+This is a **curated marketplace** of Claude Code skills, MCP server configs, and
+plugin packages. A skill is written to stay portable: its core text keeps to the
+SKILL.md format, so another SKILL.md-compatible agent can read it too.
 
 ## Directory Conventions
 
 ```
-skills/<name>/                   — Standalone, cross-tool skills (the portable core)
+skills/<name>/                   — Standalone skills (the portable core)
   ├── SKILL.md                   — The skill itself; portable to any SKILL.md tool
   ├── .claude-plugin/
   │   └── plugin.json            — Packages the skill as a one-skill Claude Code plugin

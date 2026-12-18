@@ -118,14 +118,13 @@ disabling a pause is the human's move.
    {
      "statusLine": {
        "type": "command",
-       "command": "LIMIT_GUARD_INNER='bash /path/to/skill-bazaar/plugins/caveman/hooks/caveman-statusline.sh' bash /path/to/skill-bazaar/plugins/limit-guard/hooks/limit-guard-statusline.sh"
+       "command": "LIMIT_GUARD_INNER='bash /path/to/caveman/hooks/caveman-statusline.sh' bash /path/to/skill-bazaar/plugins/limit-guard/hooks/limit-guard-statusline.sh"
      }
    }
    ```
 
-   Chaining the *vendored* caveman statusline has a prerequisite: `caveman@caveman` must be
-   uninstalled and the upstream `caveman` marketplace removed first, or both copies' hooks
-   fire on every turn (see [`../caveman/README.md`](../caveman/README.md)).
+   The example chains the caveman statusline. caveman is not part of this marketplace. Get
+   it from upstream (<https://github.com/JuliusBrussee/caveman>) and point at a clone of that repo.
 
    Point it at a stable path you control — a clone of this repo, or your own script. Not at
    `~/.claude/plugins/cache/...`: that path moves on every plugin update, and pointing a

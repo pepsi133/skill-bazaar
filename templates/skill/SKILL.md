@@ -1,5 +1,9 @@
 ---
+# name: required. At most 64 characters: lowercase letters, digits and single
+# hyphens (kebab-case). It must equal the name of the skill's directory.
 name: my-skill-name
+# description: required. At most 1024 characters. Say what the skill does and
+# when an agent uses it.
 description: >-
   A clear, detailed description of what this skill does and when an agent
   should activate it. Include specific trigger conditions — keywords, task
@@ -35,4 +39,3 @@ How the agent should verify its output:
 <!-- Keep the core instructions above tool-agnostic. -->
 
 - **Claude Code**: any tool-specific notes
-- **Antigravity (Gemini)**: any tool-specific notes
