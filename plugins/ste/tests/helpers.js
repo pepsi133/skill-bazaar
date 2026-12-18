@@ -3,7 +3,9 @@
 //
 // Every test runs against a throwaway XDG_CONFIG_HOME under the OS temp
 // directory, so no test can read or write the real ~/.config/ste or
-// ~/.config/caveman. `sandbox()` asserts that before it hands the paths back.
+// ~/.config/caveman. It also points CLAUDE_CONFIG_DIR into the sandbox, so no
+// test can write or remove the real ~/.claude/.ste-active. `sandbox()`
+// asserts that before it hands the paths back.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -50,16 +52,19 @@ function sandbox() {
     }
   }
   process.env.XDG_CONFIG_HOME = root;
+  process.env.CLAUDE_CONFIG_DIR = path.join(root, 'claude');
   delete process.env.STE_CONFIG_DIR;
   delete process.env.CAVEMAN_DEFAULT_MODE;
   const config = freshConfig();
   const statePath = config.getStatePath();
   const cavemanPath = config.getCavemanConfigPath();
+  const flagPath = config.getStatusFlagPath();
   // Refuse to run if anything resolved outside the sandbox.
   assert.ok(statePath.startsWith(root + path.sep), `state path escaped sandbox: ${statePath}`);
   assert.ok(cavemanPath.startsWith(root + path.sep), `caveman path escaped sandbox: ${cavemanPath}`);
+  assert.ok(flagPath.startsWith(root + path.sep), `status flag path escaped sandbox: ${flagPath}`);
   assert.ok(!statePath.startsWith(os.homedir() + path.sep), 'state path is inside the real home');
-  return { root, config, statePath, cavemanPath };
+  return { root, config, statePath, cavemanPath, flagPath };
 }
 
 function writeRaw(filePath, text) {

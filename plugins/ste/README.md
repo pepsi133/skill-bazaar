@@ -125,7 +125,7 @@ mode, so the hint names a mode that is actually worth going back to.
 
 ## How the setting persists
 
-Two files, one for each half.
+Two files, one for each half, plus a status flag that a status line reads.
 
 ```
 /ste on|off  ─────────────────> $XDG_CONFIG_HOME/ste/state.json
@@ -139,10 +139,25 @@ Two files, one for each half.
    "stop caveman")
                                         │
                                         └──> read by caveman-activate.js at ITS SessionStart
+
+/ste on|off, SessionStart ───> ${CLAUDE_CONFIG_DIR:-~/.claude}/.ste-active
+                                 "on" while STE is active, absent while it is off
+                                        │
+                                        └──> read by a status line, for example
+                                             bobby-statusline's [STE] badge
 ```
 
 `$XDG_CONFIG_HOME` falls back to `~/.config` (and to `%APPDATA%` on Windows), matching
 caveman's own resolver. A missing state file means the defaults.
+
+The status flag has the same shape as caveman's `.caveman-active`, so a status line reads
+both the same way. It is derived from `state.json` and nothing reads it back. Every state
+write updates it, and the `SessionStart` hook updates it too, so the badge is correct also
+before the first `/ste:ste` command. "Off" removes the file. It does not empty it, so a
+reader that finds no file shows nothing. The write refuses a symlink at the flag path and
+goes through the same temp file and `rename` at `0600` as the other writes. The removal
+unlinks a regular file or a symlink, never its target, and leaves a directory alone. A flag
+failure costs only the badge: it never stops the hook and never fails the state write.
 
 The caveman half deserves the detail, because it is the part that looks like it should be
 fragile and is not. caveman's `SessionStart` hook **always** rewrites the active mode from
@@ -248,7 +263,7 @@ plugins/ste/
 ├── .claude-plugin/plugin.json
 ├── hooks/
 │   ├── hooks.json               SessionStart + UserPromptSubmit
-│   ├── ste-config.js            state.json and caveman config.json, hardened
+│   ├── ste-config.js            state.json, caveman config.json, status flag, hardened
 │   ├── ste-activate.js          SessionStart: ruleset + the bridge block
 │   └── ste-mode-tracker.js      UserPromptSubmit: /ste, caveman mirroring
 ├── skills/
@@ -266,9 +281,10 @@ plugins/ste/
 cd plugins/ste && node --test
 ```
 
-61 tests, no dependencies, no network. Every test runs against a throwaway
-`XDG_CONFIG_HOME` under the OS temp directory and asserts that the resolved paths are
-inside it, so no test can touch a real `~/.config/ste` or `~/.config/caveman`. Each sandbox
+66 tests, no dependencies, no network. Every test runs against a throwaway
+`XDG_CONFIG_HOME` and `CLAUDE_CONFIG_DIR` under the OS temp directory and asserts that
+the resolved paths are inside it, so no test can touch a real `~/.config/ste`,
+`~/.config/caveman` or `~/.claude/.ste-active`. Each sandbox
 is removed when the test process exits, so a run leaves no `ste-test-*` directories behind.
 
 ## Verified behavior
@@ -324,8 +340,8 @@ Node start then took over 6 seconds, which killed the hook at 5.
 **caveman parity.** The mode whitelist, the resolution order (`CAVEMAN_DEFAULT_MODE`, then
 `config.json`, then `full`), and all six prompt patterns were copied from caveman at
 `ef6050c5e184` and are covered by tests. A test asserts the whitelist is byte-for-byte
-caveman's list, so a caveman pin bump that adds a mode fails here loudly rather than
-silently disagreeing.
+caveman's list at that commit. A newer caveman that adds a mode needs a matching change
+here and in that test.
 
 **Test suite.** `node --test` from `plugins/ste/`, about two seconds. Covers the state
 hardening (symlink refusal on read and on write, a symlinked parent directory accepted when
@@ -380,16 +396,13 @@ sandbox directory.
 - **caveman's own per-turn reinforcement still fires.** With both plugins on, a turn carries
   caveman's line and this plugin's line. That is two short strings, deliberately: caveman
   cannot state the precedence rule, and this plugin should not restate caveman's rules.
-- **No statusline badge.** A plugin cannot set Claude Code's single `statusLine` key — only
-  `subagentStatusLine` — so composing a `[CAVEMAN:FULL]` badge with an `[STE]` badge is a
-  general problem for any two statusline-producing plugins. It is a separate piece of work
-  and deliberately not solved here.
-- **Running the marketplace-installed `caveman@caveman` alongside the vendored caveman is
-  unsupported.** [`../caveman/README.md`](../caveman/README.md) (see "Name clash") requires
-  uninstalling `caveman@caveman` and removing the upstream marketplace before enabling
-  `caveman@skill-bazaar`. With both enabled, caveman's hooks run twice — the same ruleset
-  injected twice and the same reinforcement string every turn. This plugin's writes stay
-  atomic, but the configuration is not one to run or to report bugs against.
+- **No status line of its own.** A plugin cannot set Claude Code's single `statusLine` key. It
+  can set only `subagentStatusLine`. This plugin writes the `.ste-active` flag and nothing more. A status
+  line that reads it, such as `bobby-statusline`, shows the `[STE]` badge.
+- **caveman is not part of this marketplace.** Install it from upstream
+  (<https://github.com/JuliusBrussee/caveman>). Install only one copy of caveman. With two copies enabled, caveman's hooks run
+  twice: the same ruleset is injected twice and the same reinforcement string comes every
+  turn. This plugin's writes stay atomic, but that configuration is not supported.
 - **The `Write`/`Edit` linting path is absent**, so `.md` files this plugin's ruleset
   produces are never machine-checked.
 - **Symlink checking stops two levels up.** `resolveWritableDir` validates the config
@@ -423,10 +436,10 @@ None of these blocks use.
 5. **Whether the linters should come back, gated.** The decision above is a decision, not a
    verdict. If someone measures the per-edit latency and finds it negligible, step 2's
    state gate is the design that makes them safe to add.
-6. **The composite statusline hand-off.** A statusline that shows an `[STE]` badge needs a
-   source for the state. This plugin keeps it in `$XDG_CONFIG_HOME/ste/state.json`.
-   Whichever lands that badge should read the state file, or this plugin should also write
-   a small flag file; not decided.
+6. **The composite statusline hand-off.** Settled: this plugin writes the
+   `${CLAUDE_CONFIG_DIR:-~/.claude}/.ste-active` flag (see "How the setting persists"), and a
+   status line reads that flag, not `state.json`. One read path means one hardening routine,
+   and `caveman` and `ste` look the same to any status line.
 
 ## Licensing
 
