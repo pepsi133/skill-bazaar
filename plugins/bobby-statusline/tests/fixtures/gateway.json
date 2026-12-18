@@ -1,0 +1,29 @@
+{
+  "session_id": "demo-gateway-session",
+  "context_window": {
+    "context_window_size": 200000,
+    "total_input_tokens": 64000,
+    "total_output_tokens": 3000,
+    "used_percentage": 33
+  },
+  "cost": {
+    "total_cost_usd": 1.23,
+    "total_lines_added": 5,
+    "total_lines_removed": 1
+  },
+  "effort": {
+    "level": "medium"
+  },
+  "model": {
+    "display_name": "Sonnet 5.5"
+  },
+  "rate_limits": {
+    "spend_limit": {
+      "used_percentage": 62.8,
+      "resets_at": 1789432000,
+      "used_usd": 314.12,
+      "limit_usd": 500,
+      "period": "monthly"
+    }
+  }
+}

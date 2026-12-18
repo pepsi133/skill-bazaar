@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -97,6 +98,9 @@ class TestGolden(Base):
             if not name.endswith(".json"):
                 continue
             with self.subTest(fixture=name):
+                # A fixture with a session id writes a spend record, which
+                # the next fixture would show.
+                shutil.rmtree(os.path.join(self.config, "bobby-statusline"), ignore_errors=True)
                 path = os.path.join(EXPECTED, name.replace(".json", ".txt"))
                 with open(path, encoding="utf-8") as fh:
                     want = fh.read().rstrip("\n")
@@ -1476,9 +1480,9 @@ class TestBillingShapes(LedgerBase):
     def test_token_billing_with_a_payload_cost_shows_it_and_runs_no_ledger(self):
         row = self.row(cost={"total_cost_usd": 1.37, "total_lines_added": 2})
         self.assertIn("$1.37", row)
-        self.assertNotIn("~$", row)
+        self.assertNotIn("~$1.37 (sub", row)
         self.assertNotIn("5h", row)
-        self.assertFalse(os.path.exists(os.path.join(self.config, "bobby-statusline")))
+        self.assertFalse(os.path.exists(os.path.join(self.config, "bobby-statusline", "usage")))
 
     def test_token_billing_without_a_payload_cost_shows_the_estimate(self):
         row = self.row(cost={"total_lines_added": 2, "total_lines_removed": 1})
@@ -1493,7 +1497,7 @@ class TestBillingShapes(LedgerBase):
         self.assertNotIn("$", row)
         row = self.row(rate_limits=self.LIMITS, cost={"total_lines_added": 2})
         self.assertNotIn("$", row)
-        self.assertFalse(os.path.exists(os.path.join(self.config, "bobby-statusline")))
+        self.assertFalse(os.path.exists(os.path.join(self.config, "bobby-statusline", "usage")))
 
 
 class TestLedgerHardening(LedgerBase):
@@ -2987,6 +2991,7 @@ AUDIT_EVENTS = {
     "compile", "exec", "open", "marshal.loads", "object.__setattr__", "object.__delattr__",
     "os.listdir", "os.scandir", "os.mkdir", "os.chmod", "os.rename", "os.remove",
     "glob.glob", "glob.glob/2", "sys._getframemodulename", "code.__new__",
+    "os.rmdir",  # the spend record deletes the day list of a past day
 }
 if sys.version_info < (3, 12):
     AUDIT_EVENTS.add("sys._getframe")  # collections.namedtuple, before 3.12
@@ -3229,7 +3234,8 @@ class TestNoEgress(LedgerBase):
                     scripts.append(path)
         self.assertEqual(
             sorted(scripts),
-            ["bin/bobby-statusline-prices.py", "bin/bobby-statusline.py", "tests/test_render.py"],
+            ["bin/bobby-statusline-prices.py", "bin/bobby-statusline-usage.py", "bin/bobby-statusline.py",
+             "tests/test_render.py"],
         )
 
     # A link in a command file that is documentation. Nothing else may hold an address.
@@ -4433,7 +4439,8 @@ class TestPriceScript(Base):
         )
         self.assertEqual(run["code"], 0, run["seen"])
         self.assertIn(b"Dry run", run["seen"])
-        self.assertEqual(sorted(os.listdir(os.path.join(copy, "bin"))), ["bobby-statusline-prices.py", "bobby-statusline.py"])
+        self.assertEqual(sorted(os.listdir(os.path.join(copy, "bin"))),
+                         ["bobby-statusline-prices.py", "bobby-statusline-usage.py", "bobby-statusline.py"])
 
     def test_prices_key_that_is_not_an_object_is_refused(self):
         for value in ([1, 2], "cheap", 5, None):
@@ -5090,6 +5097,1093 @@ class TestCommandLine(unittest.TestCase):
             self.assertIn("temporary, removed on exit", result.stdout)
             self.assertEqual(os.listdir(home), [])
             self.assertEqual(os.listdir(self.tmp.name), [])
+
+
+# --------------------------------------------------------------------------
+# 0.4.0: Ultra, the gateway spend limit, the spend record, the budget
+# --------------------------------------------------------------------------
+
+DAY = 86400
+TODAY = time.strftime("%Y-%m-%d", time.gmtime(NOW))
+
+
+def day_of(offset: int) -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(NOW + offset * DAY))
+
+
+def utc(text: str) -> float:
+    """Seconds for a 'YYYY-MM-DD HH:MM' in UTC, without the calendar module."""
+    import datetime
+
+    when = datetime.datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=datetime.timezone.utc)
+    return when.timestamp()
+
+
+class SpendBase(LedgerBase):
+    def setUp(self):
+        super().setUp()
+        self.spend = os.path.join(self.config, "bobby-statusline", "spend")
+
+    def row(self, now=NOW, **fields) -> str:
+        return self.plain(BS.render(json.dumps(self.payload(**fields)), now=now))
+
+    def paid(self, usd, session=SESSION, now=NOW, **fields) -> str:
+        fields.setdefault("cost", {"total_cost_usd": usd})
+        return self.row(now=now, session_id=session, **fields)
+
+    def record(self, session=SESSION) -> dict:
+        with open(os.path.join(self.spend, session + ".json"), encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def plant(self, session, days, src="payload", last=None):
+        os.makedirs(self.spend, mode=0o700, exist_ok=True)
+        rec = {"v": 1, "src": src, "last": last if last is not None else sum(days.values()), "days": days}
+        with open(os.path.join(self.spend, session + ".json"), "w", encoding="utf-8") as fh:
+            json.dump(rec, fh)
+        for day in days:
+            BS.spend_mark(session, day)
+
+    def segment(self, row: str, label: str) -> str:
+        found = [part for part in row.split(" | ") if part.startswith(label + " ")]
+        return found[0] if found else ""
+
+
+class TestUltraWindow(Base):
+    """Ultra has no 5-hour window: the payload carries seven_day alone."""
+
+    def payload(self, limits) -> str:
+        return json.dumps({"rate_limits": limits, "cost": {"total_cost_usd": 1.0}})
+
+    def test_seven_day_alone_hides_the_five_hour_segment(self):
+        row = self.plain(BS.render(self.payload(
+            {"seven_day": {"used_percentage": 14, "resets_at": NOW + DAY}}), now=NOW))
+        self.assertNotIn("5h", row)
+        self.assertIn("7d 14%", row)
+        self.assertNotIn("$", row)
+
+    def test_five_hour_alone_still_shows_seven_day_unknown(self):
+        row = self.plain(BS.render(self.payload(
+            {"five_hour": {"used_percentage": 26, "resets_at": NOW + 3600}}), now=NOW))
+        self.assertIn("5h 26%", row)
+        self.assertIn("7d ?%", row)
+
+    def test_forced_plan_without_windows_keeps_both_placeholders(self):
+        os.environ["BOBBY_STATUSLINE_BILLING"] = "plan"
+        row = self.plain(BS.render(json.dumps({"cost": {"total_cost_usd": 1.0}}), now=NOW))
+        self.assertIn("5h ?%", row)
+        self.assertIn("7d ?%", row)
+
+    def test_ultra_fixture(self):
+        row = self.render("ultra.json")
+        self.assertNotIn("5h", row)
+        self.assertIn("7d 41%", row)
+
+
+class TestGatewaySpendLimit(Base):
+    LIMIT = {"used_percentage": 62.8, "resets_at": NOW + 5 * DAY, "used_usd": 314.12,
+             "limit_usd": 500, "period": "monthly"}
+
+    def row(self, spend, **extra) -> str:
+        payload = dict({"rate_limits": {"spend_limit": spend}, "cost": {"total_cost_usd": 1.23}}, **extra)
+        return self.plain(BS.render(json.dumps(payload), now=NOW))
+
+    def test_spend_limit_alone_is_token_billing(self):
+        row = self.row(self.LIMIT)
+        self.assertIn("$1.23", row)
+        self.assertNotIn("5h", row)
+        self.assertNotIn("7d", row)
+        self.assertEqual(BS.billing_view("auto", {"spend_limit": self.LIMIT}), (False, True))
+
+    def test_segment_text(self):
+        self.assertIn("spend 62% ~$314/$500 mo >Tue 00:26", self.row(self.LIMIT))
+
+    def test_percentage_only(self):
+        row = self.row({"used_percentage": 40})
+        self.assertIn("spend 40%", row)
+        self.assertNotIn("~$", row.split(" | ")[1])
+
+    def test_percentage_from_dollars_when_absent(self):
+        self.assertIn("spend 25% ~$125/$500", self.row({"used_usd": 125, "limit_usd": 500}))
+
+    def test_percentage_is_clamped(self):
+        self.assertIn("spend 0%", self.row({"used_percentage": -5}))
+        self.assertIn("spend 999%", self.row({"used_percentage": 1e9}))
+
+    def test_stale_and_unreadable_are_unknown(self):
+        self.assertIn("spend ?%", self.row(dict(self.LIMIT, resets_at=NOW - 1)))
+        self.assertIn("spend ?%", self.row({"used_percentage": "lots"}))
+
+    def test_odd_period_is_cleaned_and_capped(self):
+        row = self.row(dict(self.LIMIT, period="quarterly\x1b[31mXXXXXXXX"))
+        self.assertNotIn("\x1b", row)
+        self.assertIn("quarterly[", row)
+
+    def test_color_follows_the_percentage(self):
+        self.assertEqual(BS.spend_color(dict(self.LIMIT, used_percentage=97), NOW), BS.C_RED)
+        self.assertEqual(BS.spend_color({"used_percentage": None}, NOW), BS.C_GREY)
+
+    def test_segment_can_be_turned_off(self):
+        os.environ["BOBBY_STATUSLINE_SEGMENTS"] = "-spend"
+        self.assertNotIn("spend", self.row(self.LIMIT))
+
+    def test_both_windows_and_spend_limit(self):
+        limits = {"seven_day": {"used_percentage": 14, "resets_at": NOW + DAY}, "spend_limit": self.LIMIT}
+        row = self.plain(BS.render(json.dumps({"rate_limits": limits}), now=NOW))
+        self.assertIn("7d 14%", row)
+        self.assertIn("spend 62%", row)
+
+    def test_gateway_fixture(self):
+        row = self.render("gateway.json")
+        self.assertIn("spend 62% ~$314/$500 mo", row)
+        self.assertIn("$1.23", row)
+
+
+class TestSpendRecord(SpendBase):
+    def test_first_render_records_the_session_cost_on_today(self):
+        self.paid(1.37)
+        rec = self.record()
+        self.assertEqual(rec, {"v": 1, "src": "payload", "last": 1.37, "days": {TODAY: 1.37}})
+
+    def test_modes(self):
+        self.paid(1.0)
+        path = os.path.join(self.spend, SESSION + ".json")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(self.spend).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(os.path.dirname(self.spend)).st_mode & 0o777, 0o700)
+
+    def test_growth_adds_the_step_to_the_day_it_happened(self):
+        self.paid(1.0)
+        self.paid(1.5)
+        self.paid(4.0, now=NOW + DAY)
+        rec = self.record()
+        self.assertEqual(rec["last"], 4.0)
+        self.assertEqual(rec["days"], {TODAY: 1.5, day_of(1): 2.5})
+
+    def test_same_cost_writes_nothing(self):
+        self.paid(1.0)
+        path = os.path.join(self.spend, SESSION + ".json")
+        before = os.stat(path)
+        self.paid(1.0)
+        after = os.stat(path)
+        self.assertEqual((before.st_ino, before.st_mtime_ns), (after.st_ino, after.st_mtime_ns))
+
+    def test_a_counter_that_started_again_counts_in_full(self):
+        self.paid(4.0)
+        self.paid(0.5)
+        self.assertEqual(self.record()["days"][TODAY], 4.5)
+        self.assertEqual(self.record()["last"], 0.5)
+
+    def test_a_slightly_lower_payload_total_is_a_late_render(self):
+        self.paid(4.0)
+        self.paid(3.9)
+        self.assertEqual(self.record(), {"v": 1, "src": "payload", "last": 4.0, "days": {TODAY: 4.0}})
+        self.paid(20.0)
+        self.paid(18.5)  # 7.5% below
+        self.assertEqual(self.record()["last"], 20.0)
+
+    def test_a_counter_that_started_again_above_half_becomes_the_base(self):
+        # 6 after 10: too far down for a late render, not down to half.
+        self.paid(10.0)
+        self.paid(6.0)
+        self.assertEqual(self.record()["last"], 6.0)
+        self.paid(9.0)
+        self.assertAlmostEqual(self.record()["days"][TODAY], 13.0)
+
+    def test_an_estimate_that_goes_down_is_not_counted_twice(self):
+        self.plant(SESSION, {TODAY: 5.0}, src="estimate", last=5.0)
+        for usd in (0.5, 2.0, 4.9, 5.0):  # a rescan from the start catches up
+            BS.spend_record(self.payload(), usd, "estimate", NOW)
+        self.assertEqual(self.record()["days"], {TODAY: 5.0})
+        self.assertEqual(self.record()["last"], 5.0)
+        BS.spend_record(self.payload(), 5.5, "estimate", NOW)
+        self.assertEqual(self.record()["days"], {TODAY: 5.5})
+
+    def test_a_failed_mark_is_made_by_the_next_step(self):
+        self.paid(1.0)
+        mark = os.path.join(self.spend, "days", TODAY, SESSION)
+        os.unlink(mark)
+        self.paid(1.5)
+        self.assertTrue(os.path.exists(mark))
+        self.assertEqual(BS.spend_totals(NOW, 1)["today"], 1.5)
+
+    def test_a_change_of_source_starts_from_the_new_total(self):
+        self.plant(SESSION, {day_of(-3): 2.0}, src="scan", last=2.0)
+        self.paid(0.3)
+        rec = self.record()
+        self.assertEqual((rec["src"], rec["last"], rec["days"]), ("payload", 0.3, {day_of(-3): 2.0}))
+        self.paid(0.8)
+        self.assertEqual(self.record()["days"][TODAY], 0.5)
+
+    def test_a_new_source_adds_nothing_and_sets_its_base(self):
+        self.plant(SESSION, {TODAY: 0.4}, src="estimate", last=0.4)
+        self.paid(2.0)
+        rec = self.record()
+        self.assertEqual((rec["src"], rec["last"], rec["days"]), ("payload", 2.0, {TODAY: 0.4}))
+        self.assertEqual(rec["other"], {"estimate": 0.4})
+
+    def test_flipping_sources_counts_each_step_once(self):
+        for usd, src in ((5.0, "payload"), (6.0, "estimate"), (5.1, "payload"),
+                         (6.1, "estimate"), (5.2, "payload"), (6.2, "estimate")):
+            BS.spend_record(self.payload(), usd, src, NOW)
+        rec = self.record()
+        self.assertAlmostEqual(rec["days"][TODAY], 5.4)
+        self.assertEqual((rec["src"], rec["last"], rec["other"]), ("estimate", 6.2, {"payload": 5.2}))
+
+    def test_bad_other_field_starts_again(self):
+        os.makedirs(self.spend)
+        for other in ('{"payload": 1}', '{"x": 1}', '{"estimate": -1}', '[]'):
+            with self.subTest(other=other):
+                with open(os.path.join(self.spend, SESSION + ".json"), "w") as fh:
+                    fh.write('{"v": 1, "src": "payload", "last": 1, "days": {}, "other": %s}' % other)
+                self.assertIsNone(BS.spend_load(os.path.join(self.spend, SESSION + ".json")))
+
+    def test_a_missing_mark_is_made_by_a_render_that_adds_nothing(self):
+        self.paid(1.0)
+        mark = os.path.join(self.spend, "days", TODAY, SESSION)
+        os.unlink(mark)
+        self.paid(1.0)
+        self.assertTrue(os.path.exists(mark))
+
+    def test_no_session_id_no_record(self):
+        self.row(session_id=None, cost={"total_cost_usd": 1.0})
+        self.row(session_id="../x", cost={"total_cost_usd": 1.0})
+        self.assertFalse(os.path.exists(self.spend))
+
+    def test_absurd_cost_is_not_recorded(self):
+        for bad in (-1, 1e9, "NaN", True):
+            self.paid(bad)
+        self.assertFalse(os.path.exists(os.path.join(self.spend, SESSION + ".json")))
+
+    def test_broken_record_starts_again(self):
+        os.makedirs(self.spend)
+        for body in ("{", "[]", '{"v": 1, "src": "payload", "last": -1, "days": {}}',
+                     '{"v": 1, "src": "x", "last": 1, "days": {}}',
+                     '{"v": 1, "src": "payload", "last": 1, "days": {"yesterday": 1}}'):
+            with self.subTest(body=body):
+                with open(os.path.join(self.spend, SESSION + ".json"), "w") as fh:
+                    fh.write(body)
+                self.paid(2.0)
+                self.assertEqual(self.record()["days"], {TODAY: 2.0})
+
+    def test_symlinked_spend_dir_is_refused(self):
+        elsewhere = os.path.join(self.config, "elsewhere")
+        os.makedirs(elsewhere)
+        os.makedirs(os.path.dirname(self.spend))
+        os.symlink(elsewhere, self.spend)
+        row = self.paid(2.0)
+        self.assertEqual(os.listdir(elsewhere), [])
+        self.assertIn("$2.00", row)
+        self.assertNotIn("today", row)
+
+    def test_symlinked_session_file_is_not_written_through(self):
+        os.makedirs(self.spend)
+        target = os.path.join(self.config, "target")
+        with open(target, "w") as fh:
+            fh.write("keep")
+        os.symlink(target, os.path.join(self.spend, SESSION + ".json"))
+        self.paid(2.0)
+        with open(target) as fh:
+            self.assertEqual(fh.read(), "keep")
+
+    def test_estimate_source_is_recorded_when_there_is_no_payload_cost(self):
+        self.append(self.transcript, assistant("msg_1", inp=100000, out=40000))
+        row = self.row(cost={"total_lines_added": 1})
+        self.assertIn("~$1.20", row)
+        rec = self.record()
+        self.assertEqual((rec["src"], rec["days"]), ("estimate", {TODAY: 1.2}))
+
+    def test_estimate_source_setting_records_no_payload_cost(self):
+        os.environ["BOBBY_STATUSLINE_COST_SOURCE"] = "estimate"
+        os.environ["BOBBY_STATUSLINE_BILLING"] = "plan"
+        self.paid(5.0)  # the estimate does not run on a plan row, and payload is not wanted
+        self.assertFalse(os.path.exists(self.spend))
+
+    def test_subscription_records_too(self):
+        limits = {"seven_day": {"used_percentage": 14, "resets_at": NOW + DAY}}
+        row = self.paid(1.0, rate_limits=limits)
+        self.assertNotIn("$", row)
+        self.assertEqual(self.record()["days"], {TODAY: 1.0})
+
+    def test_old_files_are_pruned_when_a_session_starts(self):
+        self.plant("old-session", {day_of(-80): 1.0})
+        old = os.path.join(self.spend, "old-session.json")
+        os.utime(old, (time.time() - 70 * DAY,) * 2)
+        self.plant("recent-session", {TODAY: 1.0})
+        self.paid(1.0)
+        self.assertFalse(os.path.exists(old))
+        self.assertTrue(os.path.exists(os.path.join(self.spend, "recent-session.json")))
+
+    def test_day_entries_are_capped(self):
+        self.plant(SESSION, {day_of(-i): 0.01 for i in range(1, 65)}, last=0.64)
+        self.paid(1.0)
+        days = self.record()["days"]
+        self.assertEqual(len(days), BS.SPEND_DAYS)
+        self.assertIn(TODAY, days)
+        self.assertNotIn(day_of(-64), days)
+
+
+class TestSpendTotals(SpendBase):
+    def test_sums_across_sessions_and_windows(self):
+        self.plant("s-a", {day_of(-1): 2.0, day_of(-6): 3.0, day_of(-7): 7.0})
+        self.plant("s-b", {TODAY: 1.0, day_of(-20): 11.0})
+        totals = BS.spend_totals(NOW, 1)
+        self.assertEqual(totals["today"], 1.0)
+        self.assertEqual(totals["week"], 6.0)
+        start = BS.period_start(NOW, 1)
+        want = 1.0 + sum(usd for day, usd in
+                         ((day_of(-1), 2.0), (day_of(-6), 3.0), (day_of(-7), 7.0), (day_of(-20), 11.0))
+                         if day >= start)
+        self.assertAlmostEqual(totals["month"], want)
+
+    def test_segments_on_a_token_billing_row(self):
+        self.plant("other", {TODAY: 2.0})
+        row = self.paid(1.37)
+        self.assertIn("today ~$3.37", row)
+        self.assertIn("mo ~$3.37", row)
+        self.assertIn("wk ~$3.37", row)
+        self.assertNotIn("not your bill", row)
+
+    def test_no_record_no_segments(self):
+        row = self.row(session_id=None, cost={"total_cost_usd": 1.0})
+        self.assertNotIn("today", row)
+        self.assertIsNone(BS.spend_totals(NOW, 1))
+
+    def test_budget_segment(self):
+        os.environ["BOBBY_STATUSLINE_BUDGET"] = "500"
+        self.plant("other", {TODAY: 400.0})
+        row = self.paid(12.0)
+        self.assertIn("budget ~$412/$500 82%", row)
+
+    def test_budget_color(self):
+        os.environ.pop("NO_COLOR")
+        os.environ["BOBBY_STATUSLINE_BUDGET"] = "100"
+        self.plant("other", {TODAY: 96.0})
+        raw = BS.render(json.dumps(self.payload(cost={"total_cost_usd": 1.0})), now=NOW)
+        self.assertIn("\033[38;5;%dmbudget" % BS.C_RED, raw)
+
+    def test_no_budget_no_budget_segment(self):
+        self.assertNotIn("budget", self.paid(1.0))
+
+    def test_subscription_with_both_says_not_your_bill(self):
+        os.environ["BOBBY_STATUSLINE_BILLING"] = "both"
+        limits = {"seven_day": {"used_percentage": 14, "resets_at": NOW + DAY}}
+        row = self.paid(1.0, rate_limits=limits)
+        self.assertIn("wk ~$1.00 (not your bill)", row)
+        self.assertEqual(row.count("not your bill"), 1)
+
+    def test_segments_off_skip_the_scan(self):
+        os.environ["BOBBY_STATUSLINE_SEGMENTS"] = "-today,-month,-week"
+        self.paid(1.0)
+        self.assertFalse(os.path.exists(os.path.join(self.spend, BS.SPEND_CACHE)))
+
+    def test_closed_days_come_from_the_cache_until_the_day_ends(self):
+        self.plant("s-a", {day_of(-1): 2.0})
+        self.assertEqual(BS.spend_totals(NOW, 1)["week"], 2.0)
+        cache = os.path.join(self.spend, BS.SPEND_CACHE)
+        self.assertTrue(os.path.isfile(cache))
+        self.assertEqual(os.stat(cache).st_mode & 0o777, 0o600)
+        # A closed day does not change within a day, so a change to it is not seen.
+        self.plant("s-a", {day_of(-1): 5.0})
+        self.assertEqual(BS.spend_totals(NOW + 60, 1)["week"], 2.0)
+        # The next day builds the cache again.
+        self.assertEqual(BS.spend_totals(NOW + DAY, 1)["week"], 5.0)
+
+    def test_a_cache_built_just_after_midnight_is_built_again(self):
+        midnight = NOW - NOW % DAY
+        self.plant("s-a", {day_of(-1): 2.0})
+        BS.spend_totals(midnight + 5, 1)
+        self.plant("s-a", {day_of(-1): 3.0})  # a render that ran late
+        self.assertEqual(BS.spend_totals(midnight + 30, 1)["week"], 2.0)
+        self.assertEqual(BS.spend_totals(midnight + BS.SPEND_SETTLE_S + 1, 1)["week"], 3.0)
+
+    def test_broken_cache_is_rebuilt(self):
+        self.plant("s-a", {day_of(-1): 2.0})
+        os.makedirs(self.spend, exist_ok=True)
+        for body in ("{", '{"v": 1, "for": "%s", "built": 1, "days": {"x": 1}}' % TODAY,
+                     '{"v": 1, "for": "%s", "built": %d, "days": {"%s": -5}}' % (TODAY, NOW, day_of(-1))):
+            with self.subTest(body=body):
+                with open(os.path.join(self.spend, BS.SPEND_CACHE), "w") as fh:
+                    fh.write(body)
+                self.assertEqual(BS.spend_totals(NOW, 1)["week"], 2.0)
+
+    def test_today_reads_only_the_sessions_marked_for_today(self):
+        self.plant("s-a", {TODAY: 2.0})
+        self.plant("s-b", {day_of(-1): 3.0})
+        os.unlink(os.path.join(self.spend, "days", TODAY, "s-a"))
+        self.assertEqual(BS.spend_totals(NOW, 1)["today"], 0.0)
+
+    def test_a_session_is_marked_once_per_day(self):
+        self.paid(1.0)
+        self.paid(2.0)
+        self.paid(3.0, now=NOW + DAY)
+        self.assertEqual(os.listdir(os.path.join(self.spend, "days", TODAY)), [SESSION])
+        self.assertEqual(os.listdir(os.path.join(self.spend, "days", day_of(1))), [SESSION])
+        mark = os.path.join(self.spend, "days", TODAY, SESSION)
+        self.assertEqual(os.stat(mark).st_mode & 0o777, 0o600)
+
+    def test_old_day_lists_are_removed_with_the_cache(self):
+        self.plant("s-a", {day_of(-50): 1.0, day_of(-41): 1.0, day_of(-40): 1.0, TODAY: 1.0})
+        BS.spend_totals(NOW, 1)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.spend, "days"))), [day_of(-41), day_of(-40), TODAY])
+
+    def test_the_cache_reads_only_the_sessions_of_listed_days(self):
+        self.plant("s-a", {day_of(-2): 4.0})
+        self.plant("s-b", {day_of(-2): 1.0})
+        os.unlink(os.path.join(self.spend, "days", day_of(-2), "s-b"))
+        self.assertEqual(BS.spend_totals(NOW, 1)["week"], 4.0)
+
+    def test_record_off_reads_nothing(self):
+        self.plant("s-a", {TODAY: 2.0})
+        self.addCleanup(setattr, BS, "SPEND_ENABLED", True)
+        BS.SPEND_ENABLED = False
+        self.assertIsNone(BS.spend_totals(NOW, 1))
+
+    def test_a_marked_name_that_is_no_session_id_is_ignored(self):
+        self.plant("s-a", {TODAY: 2.0})
+        with open(os.path.join(self.spend, "days", TODAY, "..x"), "w") as fh:
+            fh.write("")
+        self.assertEqual(BS.spend_totals(NOW, 1)["today"], 2.0)
+
+    def test_session_file_cache_and_temp_names_do_not_mix(self):
+        self.plant("s-a", {TODAY: 2.0})
+        with open(os.path.join(self.spend, ".s-a.123.tmp"), "w") as fh:
+            fh.write('{"v": 1, "src": "payload", "last": 50, "days": {"%s": 50}}' % TODAY)
+        self.assertEqual(BS.spend_totals(NOW, 1)["today"], 2.0)
+
+
+class TestBudgetPeriod(SpendBase):
+    """The budget period starts on the reset day, at 00:00 UTC, whatever TZ is."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["TZ"] = "Pacific/Kiritimati"  # UTC+14: a local date one day ahead
+        time.tzset()
+
+    def test_period_start(self):
+        cases = [
+            ("2026-12-14 23:59", 15, "2026-11-15"),
+            ("2026-12-15 00:00", 15, "2026-12-15"),
+            ("2026-12-31 23:59", 1, "2026-12-01"),
+            ("2027-01-01 00:00", 1, "2027-01-01"),
+            ("2027-01-10 12:00", 15, "2026-12-15"),
+            ("2027-02-28 00:00", 31, "2027-02-28"),
+            ("2027-02-27 23:59", 31, "2027-01-31"),
+            ("2028-02-28 23:59", 31, "2028-01-31"),
+            ("2028-02-29 00:00", 31, "2028-02-29"),
+            ("2027-04-30 00:00", 31, "2027-04-30"),
+        ]
+        for when, reset, want in cases:
+            with self.subTest(when=when, reset=reset):
+                self.assertEqual(BS.period_start(utc(when), reset), want)
+
+    def test_month_rollover_at_the_reset_day(self):
+        self.plant("s-a", {"2026-12-13": 5.0, "2026-12-14": 7.0})
+        before = BS.spend_totals(utc("2026-12-14 23:59"), 15)
+        self.assertEqual((before["start"], before["month"]), ("2026-11-15", 12.0))
+        after = BS.spend_totals(utc("2026-12-15 00:00"), 15)
+        self.assertEqual((after["start"], after["month"]), ("2026-12-15", 0.0))
+        self.assertEqual(after["week"], 12.0)
+
+    def test_today_is_the_utc_day(self):
+        now = utc("2026-12-14 23:30")  # already the 15th in local time
+        self.paid(3.0, now=now)
+        self.assertEqual(self.record()["days"], {"2026-12-14": 3.0})
+
+    def test_reset_day_setting(self):
+        with open(os.path.join(self.config, BS.CONFIG_FILE), "w") as fh:
+            json.dump({"budget": {"amount": 250, "reset_day": 15}}, fh)
+        cfg = BS.load_config()
+        self.assertEqual((cfg["budget"], cfg["reset_day"]), (250.0, 15))
+        os.environ["BOBBY_STATUSLINE_BUDGET_RESET_DAY"] = "3"
+        os.environ["BOBBY_STATUSLINE_BUDGET"] = "99.5"
+        cfg = BS.load_config()
+        self.assertEqual((cfg["budget"], cfg["reset_day"]), (99.5, 3))
+
+    def test_bad_budget_settings_fall_back(self):
+        for amount in (0, -5, "lots", True, 1e12, None, [1]):
+            with self.subTest(amount=amount):
+                with open(os.path.join(self.config, BS.CONFIG_FILE), "w") as fh:
+                    json.dump({"budget": {"amount": amount, "reset_day": 40}}, fh)
+                cfg = BS.load_config()
+                self.assertEqual((cfg["budget"], cfg["reset_day"]), (None, 1))
+        with open(os.path.join(self.config, BS.CONFIG_FILE), "w") as fh:
+            json.dump({"budget": 300}, fh)
+        self.assertEqual(BS.load_config()["budget"], 300.0)
+        for day in ("2.5", "0", "x"):
+            os.environ["BOBBY_STATUSLINE_BUDGET_RESET_DAY"] = day
+            self.assertEqual(BS.load_config()["reset_day"], 1)
+
+
+CONCURRENT = r"""
+import json, os, sys, importlib.util
+spec = importlib.util.spec_from_file_location("bs", sys.argv[1])
+bs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bs)
+session, steps, now = sys.argv[2], int(sys.argv[3]), float(sys.argv[4])
+start = float(sys.argv[5]) if len(sys.argv) > 5 else 0.0
+for i in range(1, steps + 1):
+    bs.render(json.dumps({"session_id": session, "cost": {"total_cost_usd": start + i / 100}}), now=now)
+"""
+
+
+class TestSpendConcurrency(SpendBase):
+    def test_concurrent_sessions_lose_nothing(self):
+        script = os.path.join(self.config, "worker.py")
+        with open(script, "w") as fh:
+            fh.write(CONCURRENT)
+        env = dict(os.environ)
+        procs = [
+            subprocess.Popen([sys.executable, script, SCRIPT, "sess-%d" % n, "40", str(NOW)], env=env)
+            for n in range(8)
+        ]
+        for proc in procs:
+            self.assertEqual(proc.wait(timeout=120), 0)
+        names = sorted(os.listdir(self.spend))
+        self.assertEqual([n for n in names if n.endswith(".tmp")], [])
+        for n in range(8):
+            self.assertEqual(self.record("sess-%d" % n)["days"], {TODAY: 0.4})
+        totals = BS.spend_totals(NOW, 1)
+        self.assertAlmostEqual(totals["today"], 3.2)
+
+    def test_two_writers_of_one_session_leave_a_whole_file(self):
+        script = os.path.join(self.config, "worker.py")
+        with open(script, "w") as fh:
+            fh.write(CONCURRENT)
+        procs = [
+            subprocess.Popen([sys.executable, script, SCRIPT, SESSION, "40", str(NOW), "10"], env=dict(os.environ))
+            for _ in range(2)
+        ]
+        for proc in procs:
+            self.assertEqual(proc.wait(timeout=120), 0)
+        rec = self.record()
+        # Two renders of one counter that run at once, in any order: the
+        # lower one of each pair is a late render and adds nothing.
+        self.assertEqual(rec["last"], 10.4)
+        self.assertAlmostEqual(rec["days"][TODAY], 10.4)
+        self.assertEqual([n for n in os.listdir(self.spend) if n.endswith(".tmp")], [])
+
+
+def code_mode_lines(stamp: str) -> list:
+    """A Code Mode turn: a real REPL call, then a virtual line per tool in the script."""
+    real = json.loads(assistant("msg_real", inp=100000, out=40000))
+    real["timestamp"] = stamp
+    virtual = {
+        "type": "assistant", "isVirtual": True, "timestamp": stamp,
+        "message": {"id": "msg_virtual", "model": "<synthetic>",
+                    "usage": {"input_tokens": 999999, "output_tokens": 999999},
+                    "content": [{"type": "tool_use", "name": "Bash"}]},
+    }
+    return [json.dumps(real), json.dumps(virtual), json.dumps({"type": "repl-mode", "replMode": True})]
+
+
+class TestCatchUp(SpendBase):
+    def run_cli(self, *args) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, SCRIPT, "catch-up", *args], capture_output=True,
+                              text=True, env=dict(os.environ), timeout=60)
+
+    def stamp(self, offset_days=0) -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() + offset_days * DAY))
+
+    def test_adds_unseen_sessions_by_day_and_skips_virtual_lines(self):
+        line = json.loads(assistant("msg_1", inp=100000, out=40000))
+        line["timestamp"] = self.stamp(-1)
+        self.append(self.transcript, json.dumps(line), *code_mode_lines(self.stamp()))
+        sub = json.loads(assistant("msg_s", inp=100000))
+        sub["timestamp"] = self.stamp()
+        self.append(self.agent(), json.dumps(sub))
+        done = self.run_cli()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("added 1 sessions, ~$2.80", done.stdout)
+        rec = self.record()
+        self.assertEqual(rec["src"], "scan")
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        yesterday = time.strftime("%Y-%m-%d", time.gmtime(time.time() - DAY))
+        self.assertEqual(rec["days"], {yesterday: 1.2, today: 1.6})
+        self.assertNotIn("no price", done.stdout)
+
+    def test_a_seen_session_is_left_alone(self):
+        self.append(self.transcript, assistant("msg_1", inp=100000))
+        self.plant(SESSION, {day_of(0): 9.0})
+        before = self.record()
+        done = self.run_cli()
+        self.assertIn("added 0 sessions", done.stdout)
+        self.assertIn("1 sessions already had a record", done.stdout)
+        self.assertEqual(self.record(), before)
+
+    def test_dry_run_writes_nothing(self):
+        self.append(self.transcript, assistant("msg_1", inp=100000))
+        done = self.run_cli("--dry-run")
+        self.assertIn("would add 1 sessions", done.stdout)
+        self.assertFalse(os.path.exists(self.spend))
+
+    def test_days_limit_and_old_transcripts(self):
+        line = json.loads(assistant("msg_1", inp=100000))
+        line["timestamp"] = self.stamp(-10)
+        self.append(self.transcript, json.dumps(line))
+        self.assertIn("added 0 sessions", self.run_cli("--days", "3").stdout)  # by the day
+        os.utime(self.transcript, (time.time() - 10 * DAY,) * 2)
+        self.assertIn("would add 0 sessions", self.run_cli("--days", "3", "--dry-run").stdout)  # by mtime
+        self.assertIn("added 1 sessions", self.run_cli("--days", "30").stdout)
+
+    def test_a_newer_subagent_keeps_an_old_main_transcript_in(self):
+        sub = json.loads(assistant("msg_s", inp=100000))
+        sub["timestamp"] = self.stamp()
+        self.append(self.transcript, assistant("msg_1", inp=1))
+        self.append(self.agent(), json.dumps(sub))
+        os.utime(self.transcript, (time.time() - 10 * DAY,) * 2)
+        done = self.run_cli("--days", "3")
+        self.assertIn("added 1 sessions, ~$0.40", done.stdout)
+        today = time.strftime("%Y-%m-%d", time.gmtime())
+        self.assertTrue(os.path.exists(os.path.join(self.spend, "days", today, SESSION)))
+
+    def test_the_cache_is_dropped(self):
+        os.makedirs(self.spend)
+        cache = os.path.join(self.spend, BS.SPEND_CACHE)
+        with open(cache, "w") as fh:
+            fh.write("{}")
+        self.append(self.transcript, assistant("msg_1", inp=100000))
+        self.run_cli()
+        with open(cache) as fh:  # rebuilt by the totals it prints
+            self.assertEqual(json.load(fh)["v"], 1)
+
+    def test_bad_arguments(self):
+        for args in (("--days",), ("--days", "0"), ("--days", "x"), ("--days", "99"), ("--nope",)):
+            with self.subTest(args=args):
+                done = self.run_cli(*args)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn("usage:", done.stderr)
+
+    def test_no_projects_directory(self):
+        empty = tempfile.mkdtemp(dir=self.config)
+        os.environ["CLAUDE_CONFIG_DIR"] = empty
+        done = self.run_cli()
+        self.assertEqual(done.returncode, 1)
+
+    def test_long_line_is_skipped(self):
+        big = json.dumps({"type": "user", "message": {"content": "x" * (BS.LEDGER_MAX_LINE + 10)}})
+        self.append(self.transcript, big, assistant("msg_1", inp=100000))
+        with open(self.transcript, "rb") as fh:
+            lines = list(BS._lines(fh))
+        self.assertEqual(len(lines), 1)
+        by_day, unknown = BS.scan_session([self.transcript], BS.price_table(), TODAY)
+        self.assertEqual(by_day, {TODAY: 0.4})
+        self.assertFalse(unknown)
+
+
+class TestCodeModeEstimate(SpendBase):
+    def test_virtual_lines_add_nothing_and_mark_nothing(self):
+        self.append(self.transcript, *code_mode_lines(TODAY + "T00:10:00.000Z"))
+        row = self.row(cost={"total_lines_added": 1})
+        self.assertIn("~$1.20", row)
+        self.assertNotIn("~$1.20?", row)
+        self.assertEqual(self.record()["days"], {TODAY: 1.2})
+
+
+class TestSelftestSpend(Base):
+    def test_measure_turns_the_record_off(self):
+        import inspect
+
+        self.assertIn("SPEND_ENABLED = SPEND_ENABLED, False", inspect.getsource(BS.run_selftest))
+        self.assertTrue(BS.SPEND_ENABLED)
+
+
+# --------------------------------------------------------------------------
+# 0.4.0: the opt-in OAuth usage service
+# --------------------------------------------------------------------------
+
+USAGE_SCRIPT = os.path.join(ROOT, "bin", "bobby-statusline-usage.py")
+TOKEN = "sk-ant-oat01-NEVER-WRITE-THIS-TOKEN-0123456789"
+USAGE_BODY = {
+    "five_hour": None,
+    "seven_day": {"utilization": 41.0, "resets_at": "2026-12-20T00:00:00Z"},
+    "extra_usage": {"is_enabled": True, "monthly_limit": 5000, "used_credits": 1230,
+                    "utilization": 24.6, "currency": "USD"},
+    "account": {"email": "user@example.com"},
+}
+
+
+def load_usage_script():
+    spec = importlib.util.spec_from_file_location("bobby_statusline_usage", USAGE_SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class UsageBase(Base):
+    def setUp(self):
+        super().setUp()
+        self.mod = load_usage_script()
+        self.fetched = []
+        self.answer = json.dumps(USAGE_BODY).encode()
+
+        def fake_fetch(token, url=None, context=None):
+            self.fetched.append(token)
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            return self.answer
+
+        self.mod.fetch = fake_fetch
+        self.state = os.path.join(self.config, "bobby-statusline")
+        self.cache = os.path.join(self.state, "oauth-usage.json")
+
+    def enable(self, value=True):
+        with open(os.path.join(self.config, BS.CONFIG_FILE), "w", encoding="utf-8") as fh:
+            json.dump({"oauth_usage": value}, fh)
+
+    def credentials(self, token=TOKEN, expires_in=3600):
+        body = {"claudeAiOauth": {"accessToken": token, "refreshToken": "refresh-" + token,
+                                  "expiresAt": int((time.time() + expires_in) * 1000)}}
+        path = os.path.join(self.config, ".credentials.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(body, fh)
+        return path
+
+    def run_usage(self, *args):
+        out = io.StringIO()
+        err = io.StringIO()
+        saved = sys.stderr
+        sys.stderr = err
+        try:
+            code = self.mod.main(["bobby-statusline-usage.py", *args], out=out)
+        finally:
+            sys.stderr = saved
+        return code, out.getvalue() + err.getvalue()
+
+    def cache_text(self) -> str:
+        with open(self.cache, encoding="utf-8") as fh:
+            return fh.read()
+
+
+class TestUsageOptIn(UsageBase):
+    def test_off_by_default_reads_no_credential_and_sends_nothing(self):
+        self.credentials()
+
+        def trap(*args, **kwargs):
+            raise AssertionError("must not be called")
+
+        self.mod.read_token = trap
+        for value in (None, False, "true", 1, "yes", {"enabled": True}):
+            with self.subTest(value=value):
+                if value is not None:
+                    self.enable(value)
+                code, text = self.run_usage("refresh", "--force", "--verbose")
+                self.assertEqual(code, 0)
+                self.assertIn("off:", text)
+                self.assertEqual(self.fetched, [])
+                self.assertFalse(os.path.exists(self.state))
+
+    def test_no_environment_variable_turns_it_on(self):
+        os.environ["BOBBY_STATUSLINE_OAUTH_USAGE"] = "1"
+        self.credentials()
+        self.run_usage("refresh")
+        self.assertEqual(self.fetched, [])
+        self.assertFalse(BS.load_config()["oauth_usage"])
+
+    def test_render_shows_nothing_while_off_even_with_a_cache(self):
+        self.enable()
+        self.credentials()
+        self.run_usage("refresh")
+        os.unlink(os.path.join(self.config, BS.CONFIG_FILE))
+        self.assertNotIn("credits", self.plain(BS.render("{}", now=time.time())))
+
+    def test_bad_arguments(self):
+        for args in ((), ("fetch",), ("refresh", "--now"), ("status", "--force")):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_usage(*args)[0], 2)
+
+
+class TestUsageRefresh(UsageBase):
+    def setUp(self):
+        super().setUp()
+        self.enable()
+        self.credentials()
+
+    def test_refresh_keeps_a_few_numbers_and_never_the_token(self):
+        code, text = self.run_usage("refresh", "--verbose")
+        self.assertEqual((code, self.fetched), (0, [TOKEN]))
+        self.assertIn("refreshed", text)
+        cache = json.loads(self.cache_text())
+        self.assertEqual(cache["data"], {
+            "seven_day": 41.0,
+            "extra": {"enabled": True, "used_cents": 1230.0, "limit_cents": 5000.0, "pct": 24.6, "currency": "USD"},
+        })
+        self.assertEqual(os.stat(self.cache).st_mode & 0o777, 0o600)
+        for secret in (TOKEN, "refresh-", "user@example.com"):
+            self.assertNotIn(secret, self.cache_text())
+            self.assertNotIn(secret, text)
+
+    def test_rate_limit_and_force(self):
+        self.run_usage("refresh")
+        self.run_usage("refresh")
+        self.assertEqual(len(self.fetched), 1)
+        self.run_usage("refresh", "--force")
+        self.assertEqual(len(self.fetched), 1)  # force waits FORCE_INTERVAL_S too
+        cache = json.loads(self.cache_text())
+        cache["tried"] -= self.mod.FORCE_INTERVAL_S + 1
+        with open(self.cache, "w") as fh:
+            json.dump(cache, fh)
+        self.run_usage("refresh", "--force")
+        self.assertEqual(len(self.fetched), 2)
+        cache = json.loads(self.cache_text())
+        cache["tried"] -= self.mod.MIN_INTERVAL_S + 1
+        with open(self.cache, "w") as fh:
+            json.dump(cache, fh)
+        self.run_usage("refresh")
+        self.assertEqual(len(self.fetched), 3)
+
+    def test_a_failure_keeps_the_cached_figures_silently(self):
+        self.run_usage("refresh")
+        before = json.loads(self.cache_text())
+        before["tried"] = 0
+        with open(self.cache, "w") as fh:
+            json.dump(before, fh)
+        self.answer = self.mod.Failed("HTTP 401")
+        code, text = self.run_usage("refresh")
+        self.assertEqual((code, text), (0, ""))
+        after = json.loads(self.cache_text())
+        self.assertEqual((after["data"], after["ok"], after["error"]), (before["data"], before["ok"], "HTTP 401"))
+
+    def test_an_answer_of_the_wrong_shape_keeps_the_cache(self):
+        for body in (b"<html>", b"[]", b"{}", b'{"five_hour": {"utilization": "x"}}'):
+            with self.subTest(body=body):
+                self.answer = body
+                self.run_usage("refresh", "--force")
+                cache = json.loads(self.cache_text())
+                self.assertNotIn("data", cache)
+                cache["tried"] = 0
+                with open(self.cache, "w") as fh:
+                    json.dump(cache, fh)
+
+    def test_odd_values_are_dropped(self):
+        body = {"seven_day": {"utilization": float("nan")}, "five_hour": {"utilization": True},
+                "extra_usage": {"is_enabled": "yes", "used_credits": -5, "monthly_limit": 1e300,
+                                "utilization": 5000, "currency": "\x1b[31m"}}
+        self.answer = json.dumps(body).encode()
+        self.run_usage("refresh")
+        data = json.loads(self.cache_text())["data"]
+        self.assertEqual(data, {"extra": {"enabled": False, "used_cents": None, "limit_cents": None,
+                                          "pct": None, "currency": "USD"}})
+
+    def test_expired_token_sends_nothing(self):
+        self.credentials(expires_in=-60)
+        code, text = self.run_usage("refresh", "--verbose")
+        self.assertEqual(self.fetched, [])
+        self.assertIn("expired", text)
+
+    def test_credential_file_problems_send_nothing(self):
+        path = os.path.join(self.config, ".credentials.json")
+        target = os.path.join(self.config, "elsewhere.json")
+        os.replace(path, target)
+        os.symlink(target, path)
+        cases = [("symlink", None), ("garbage", "{"), ("no login", '{"other": 1}'),
+                 ("header injection", json.dumps({"claudeAiOauth": {"accessToken": "a\r\nX-Evil: 1"}}))]
+        for name, body in cases:
+            with self.subTest(case=name):
+                if body is not None:
+                    os.unlink(path)
+                    with open(path, "w") as fh:
+                        fh.write(body)
+                code, text = self.run_usage("refresh", "--force", "--verbose")
+                self.assertEqual(code, 0)
+                self.assertEqual(self.fetched, [])
+                self.assertIn("kept the cached figures", text)
+                cache = json.loads(self.cache_text())
+                cache["tried"] = 0
+                with open(self.cache, "w") as fh:
+                    json.dump(cache, fh)
+
+    def test_a_refresh_that_won_a_stale_lock_late_does_not_send_again(self):
+        self.run_usage("refresh")
+        cache = json.loads(self.cache_text())
+        old = dict(cache, tried=0)
+        reads = []
+        real = self.mod.read_cache
+
+        def first_old_then_real(render):
+            reads.append(1)
+            return dict(old) if len(reads) == 1 else real(render)
+
+        self.mod.read_cache = first_old_then_real
+        code, text = self.run_usage("refresh", "--verbose")
+        self.assertIn("skipped", text)
+        self.assertEqual(len(self.fetched), 1)
+
+    def test_one_refresh_at_a_time(self):
+        os.makedirs(self.state, exist_ok=True)
+        lock = os.path.join(self.state, self.mod.LOCK_NAME)
+        with open(lock, "w") as fh:
+            fh.write("")
+        code, text = self.run_usage("refresh", "--verbose")
+        self.assertIn("another refresh runs", text)
+        self.assertEqual(self.fetched, [])
+        os.utime(lock, (time.time() - self.mod.LOCK_STALE_S - 1,) * 2)
+        self.run_usage("refresh")
+        self.assertEqual(len(self.fetched), 1)
+        self.assertFalse(os.path.exists(lock))
+
+    def test_symlinked_state_directory_is_refused(self):
+        elsewhere = os.path.join(self.config, "elsewhere")
+        os.makedirs(elsewhere)
+        os.symlink(elsewhere, self.state)
+        self.run_usage("refresh")
+        self.assertEqual(self.fetched, [])
+        self.assertEqual(os.listdir(elsewhere), [])
+
+    def test_status_never_connects(self):
+        def trap(*args, **kwargs):
+            raise AssertionError("must not be called")
+
+        self.mod.read_token = trap
+        code, text = self.run_usage("status")
+        self.assertIn("no figures cached", text)
+        self.mod.read_token = lambda render, now: TOKEN
+        self.run_usage("refresh")
+        self.mod.read_token = trap
+        code, text = self.run_usage("status")
+        self.assertIn("unofficial", text)
+        self.assertNotIn(TOKEN, text)
+
+    def test_the_keychain_service_follows_the_config_dir(self):
+        self.assertEqual(self.mod._keychain_services(None)[0][:len("Claude Code-credentials-")],
+                         "Claude Code-credentials-")
+        del os.environ["CLAUDE_CONFIG_DIR"]
+        self.assertEqual(self.mod._keychain_services(None), ["Claude Code-credentials"])
+
+
+class TestUsageRequest(Base):
+    """The real HTTP code, against a TLS listener on 127.0.0.1. No other network."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which("openssl"):
+            raise unittest.SkipTest("no openssl command")
+        cls.folder = tempfile.TemporaryDirectory()
+        cert, key = TlsListener.certificate(cls.folder.name)
+        cls.listener = TlsListener(cert, key, json.dumps(USAGE_BODY).encode())
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.listener.close()
+        cls.folder.cleanup()
+
+    def setUp(self):
+        super().setUp()
+        self.mod = load_usage_script()
+        self.listener.requests.clear()
+
+    def fetch(self, path):
+        return self.mod.fetch(TOKEN, url=self.listener.url(path), context=self.listener.client_side)
+
+    def test_the_request(self):
+        body = self.fetch("/list.json")
+        self.assertEqual(json.loads(body)["extra_usage"]["used_credits"], 1230)
+        head = self.listener.requests[-1].decode("latin-1")
+        self.assertTrue(head.startswith("GET /list.json HTTP/1.1"))
+        self.assertIn("Authorization: Bearer " + TOKEN, head)
+        self.assertIn("anthropic-beta: oauth-2025-04-20", head.lower())
+        self.assertNotIn("Cookie", head)
+
+    def test_a_redirect_is_refused_and_the_token_does_not_follow(self):
+        with self.assertRaises(self.mod.Failed) as caught:
+            self.fetch("/other-host")
+        self.assertEqual(len(self.listener.requests), 1)
+        self.assertNotIn(TOKEN, str(caught.exception))
+        with self.assertRaises(self.mod.Failed):
+            self.fetch("/again")
+        self.assertEqual(len(self.listener.requests), 2)
+
+    def test_an_error_status_is_a_short_reason(self):
+        with self.assertRaises(self.mod.Failed) as caught:
+            self.fetch("/reason")
+        self.assertEqual(str(caught.exception), "HTTP 404")
+
+    def test_size_cap(self):
+        self.mod.SIZE_CAP = 100
+        with self.assertRaises(self.mod.Failed):
+            self.fetch("/big")
+
+    def test_a_server_that_is_not_https_fails(self):
+        with self.assertRaises(self.mod.Failed) as caught:
+            self.mod.fetch(TOKEN, url=self.listener.url("/list.json"))  # the default trust store
+        self.assertNotIn(TOKEN, str(caught.exception))
+
+
+class TestCreditsSegment(Base):
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(self.config, BS.CONFIG_FILE), "w", encoding="utf-8") as fh:
+            json.dump({"oauth_usage": True}, fh)
+        self.state = os.path.join(self.config, "bobby-statusline")
+        os.makedirs(self.state)
+
+    def cache(self, extra, ok=NOW - 60):
+        with open(os.path.join(self.state, "oauth-usage.json"), "w") as fh:
+            json.dump({"v": 1, "ok": ok, "tried": ok, "data": {"extra": extra}}, fh)
+
+    def row(self) -> str:
+        return self.plain(BS.render("{}", now=NOW))
+
+    EXTRA = {"enabled": True, "used_cents": 1230.0, "limit_cents": 5000.0, "pct": 24.6, "currency": "USD"}
+
+    def test_segment(self):
+        self.cache(self.EXTRA)
+        self.assertIn("credits $12.30/$50.00 24% unofficial", self.row())
+
+    def test_old_figures_say_so(self):
+        self.cache(self.EXTRA, ok=NOW - 3 * 3600)
+        self.assertIn("credits $12.30/$50.00 24% unofficial old", self.row())
+
+    def test_extra_usage_off(self):
+        self.cache({"enabled": False})
+        self.assertIn("credits off unofficial", self.row())
+
+    def test_other_currency_and_computed_percentage(self):
+        self.cache(dict(self.EXTRA, currency="EUR", pct=None))
+        self.assertIn("credits EUR 12.30/EUR 50.00 24% unofficial", self.row())
+        self.cache(dict(self.EXTRA, currency="XYZ"))
+        self.assertIn("credits $12.30", self.row())
+
+    def test_color(self):
+        os.environ.pop("NO_COLOR")
+        self.cache(dict(self.EXTRA, pct=97))
+        self.assertIn("\033[38;5;%dmcredits" % BS.C_RED, BS.render("{}", now=NOW))
+
+    def test_broken_cache_shows_nothing(self):
+        for body in ("{", "[]", '{"v": 2}', '{"v": 1, "ok": "x", "data": {}}',
+                     '{"v": 1, "ok": 1, "data": {"extra": {"enabled": true, "used_cents": -1}}}'):
+            with self.subTest(body=body):
+                with open(os.path.join(self.state, "oauth-usage.json"), "w") as fh:
+                    fh.write(body)
+                self.assertNotIn("credits", self.row())
+
+    def test_segment_can_be_turned_off(self):
+        self.cache(self.EXTRA)
+        os.environ["BOBBY_STATUSLINE_SEGMENTS"] = "-credits"
+        self.assertNotIn("credits", self.row())
+
+    def test_the_render_never_names_the_service(self):
+        with open(SCRIPT, encoding="utf-8") as fh:
+            source = fh.read()
+        for word in ("bobby-statusline-usage", "usage.py", "api.anthropic.com", "oauth/usage", "credentials.json",
+                     "Authorization", "Bearer"):
+            self.assertNotIn(word, source)
+
+    def test_only_the_usage_script_names_the_host(self):
+        for folder in ("bin", "commands"):
+            for name in os.listdir(os.path.join(ROOT, folder)):
+                path = os.path.join(ROOT, folder, name)
+                if not os.path.isfile(path):
+                    continue
+                with open(path, encoding="utf-8") as fh:
+                    named = "anthropic.com" in fh.read()
+                self.assertEqual(named, name == "bobby-statusline-usage.py", name)
+
+    def test_the_render_with_the_service_on_opens_no_connection(self):
+        """A render with the opt-in on and a cache present, under the audit hook."""
+        self.cache(self.EXTRA)
+        events, row = TestNoEgress.audit(self, SCRIPT, "{}")
+        self.assertIn("credits", row)
+        self.assertEqual(audit_violations(events), [])
 
 
 if __name__ == "__main__":

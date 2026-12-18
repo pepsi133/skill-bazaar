@@ -1,7 +1,7 @@
 {
   "name": "bobby-statusline",
-  "description": "One status line row for caveman, ste, and limit-guard: badges, vim mode, context, usage windows or cost, prompt cache with TTL and expiry, model, agent, and PR. One python3 process, no chaining.",
-  "version": "0.3.0",
+  "description": "One status line row for caveman, ste, and limit-guard: badges, vim mode, context, usage windows or cost, gateway spend limit, spend today, this week and this month against a budget you set, prompt cache with TTL and expiry, model, agent, and PR. One python3 process, no chaining, no network in the render; opt-in unofficial usage credits.",
+  "version": "0.4.0",
   "author": { "name": "pepsi133", "url": "https://github.com/pepsi133" },
   "license": "MIT",
   "keywords": ["statusline", "usage-limits", "rate-limits", "vim-mode", "context-window", "cost-control"]

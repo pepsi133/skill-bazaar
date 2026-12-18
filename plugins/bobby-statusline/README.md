@@ -2,7 +2,10 @@
 
 One status line row for `caveman`, `ste`, and `limit-guard`, plus the numbers the session
 already knows: vim mode, context, the 5-hour and 7-day usage windows or the session cost,
-the prompt cache, the model, the agent, and the pull request.
+the prompt cache, the model, the agent, and the pull request. It also keeps a local record
+of what each session cost, so that the row can show today, the last 7 days, this month,
+and a monthly budget that you set. An opt-in, off by default, adds the usage-credit spend
+of a subscription from Anthropic's unofficial OAuth usage service.
 
 ```
 INSERT | [CAVEMAN:FULL] [STE] | ctx 132k/1M (13%) | 5h 26% >03:20 | 7d 14% >Wed 11:00 | cache 1h warm >03:52 91% | Opus 5 1M | high effort | fast+think | @general-purpose | #1234 pending | +156/-23
@@ -27,6 +30,10 @@ end to end      runs=30  median=45.1ms  p95=46.5ms  max=47.3ms
 estimate scan   runs=7  median=51.3ms  p95=51.6ms  max=52.8ms  catch-up only, over budget
 estimate idle   runs=20  median=45.1ms  p95=46.0ms  max=46.2ms
 ```
+
+These figures are for version 0.3.0. Version 0.4.0 is about 600 lines longer, and Python
+compiles the script on every start, which adds about 5 milliseconds to the end-to-end
+figures. The spend record adds less than 1 millisecond to a normal render.
 
 Run `bin/bobby-statusline.py --selftest` to reproduce these numbers. It fails when the p95
 of the end-to-end render or of the steady estimate render exceeds 50 milliseconds.
@@ -111,18 +118,34 @@ is dropped last.
 | 4 | context | `context_window` | `ctx 132k/1M (13%)` | on |
 | 5 | 5 hour | `rate_limits.five_hour` | `5h 26% >03:20` | auto |
 | 6 | 7 day | `rate_limits.seven_day` | `7d 14% >Wed 11:00` | auto |
-| 7 | cost | `cost.total_cost_usd`, or the session transcripts | `$0.42`, `~$1.63 (sub $0.40)` | auto |
-| 8 | prompt cache | `prompt_cache` | `cache 1h warm >03:52 91%` | on |
-| 9 | model | `model.display_name` | `Opus 5 1M` | on |
-| 10 | effort | `effort.level` | `high effort` | on |
-| 11 | fast, thinking | `fast_mode`, `thinking.enabled` | `fast+think` | on |
-| 12 | agent | `agent.name` | `@general-purpose` | on |
-| 13 | PR or MR | `pr.number`, `pr.kind` | `#1234 pending`, `!123 approved` | on |
-| 14 | worktree | `worktree`, `workspace.git_worktree` | `git:main` | off |
-| 15 | lines changed | `cost.total_lines_*` | `+156/-23` | on |
+| 7 | gateway spend limit | `rate_limits.spend_limit` | `spend 62% ~$314/$500 mo >Tue 00:26` | when present |
+| 8 | cost | `cost.total_cost_usd`, or the session transcripts | `$0.42`, `~$1.63 (sub $0.40)` | auto |
+| 9 | budget | the spend record and `budget` | `budget ~$412/$500 82%` | auto, with a budget |
+| 9a | usage credits | the OAuth usage cache | `credits $12.30/$50.00 24% unofficial` | off. See [Optional: usage credits](#optional-usage-credits-from-anthropic-unofficial) |
+| 10 | prompt cache | `prompt_cache` | `cache 1h warm >03:52 91%` | on |
+| 11 | model | `model.display_name` | `Opus 5 1M` | on |
+| 12 | effort | `effort.level` | `high effort` | on |
+| 13 | fast, thinking | `fast_mode`, `thinking.enabled` | `fast+think` | on |
+| 14 | agent | `agent.name` | `@general-purpose` | on |
+| 15 | PR or MR | `pr.number`, `pr.kind` | `#1234 pending`, `!123 approved` | on |
+| 16 | worktree | `worktree`, `workspace.git_worktree` | `git:main` | off |
+| 17 | today | the spend record | `today ~$4.20` | auto |
+| 18 | this month | the spend record | `mo ~$120.50` | auto |
+| 19 | last 7 days | the spend record | `wk ~$31.10` | auto |
+| 20 | lines changed | `cost.total_lines_*` | `+156/-23` | on |
 
 `auto` means the billing mode decides. `>` marks a reset time. A GitLab merge request uses
-`!` instead of `#`, because `pr.kind` reports `mr` for one.
+`!` instead of `#`, because `pr.kind` reports `mr` for one. `~` marks an estimate. The
+segment keys for `segments` and `priority` are `spend`, `budget`, `today`, `month` and
+`week` for the new segments. See [Spend across sessions](#spend-across-sessions).
+
+The Ultra plan has no 5-hour window, so its payload carries `seven_day` alone. Then the
+`5h` segment is not shown. Without that rule the row would show `5h ?%` for ever.
+
+The gateway spend limit comes from a Claude apps gateway that sets a spend limit. The
+gateway computes `used_usd` from token counts, so the dollar figures are an estimate. The
+period shows as `mo`, `wk` or `day`. The percentage is shown between 0 and 999. When the dollar fields are absent, the segment shows
+the percentage alone. When the period already reset, it shows `spend ?%`.
 
 When a value has not arrived yet, the segment shows a question mark rather than a zero:
 `ctx ?%`, `5h ?%`, `$?`. The segment keeps its place, so the row does not reshuffle when the
@@ -182,9 +205,12 @@ Three layers, later wins: built-in defaults, then the JSON file, then the enviro
   "color": true,
   "separator": " | ",
   "segments": { "worktree": true },
-  "priority": ["paused", "vim", "flags", "ctx", "five_hour", "seven_day", "cost",
-               "cache", "model", "effort", "mode", "agent", "pr", "worktree", "lines"],
-  "prices": { "claude-opus-5-5": [4, 20, 0.2, 5, 8] }
+  "priority": ["paused", "vim", "flags", "ctx", "five_hour", "seven_day", "spend", "cost",
+               "budget", "cache", "model", "effort", "mode", "agent", "pr", "worktree",
+               "today", "month", "week", "lines"],
+  "prices": { "claude-opus-5-5": [4, 20, 0.2, 5, 8] },
+  "budget": { "amount": 500, "reset_day": 1 },
+  "oauth_usage": false
 }
 ```
 
@@ -199,6 +225,8 @@ Three layers, later wins: built-in defaults, then the JSON file, then the enviro
 | `segments` | sparse object | lists only what differs from the default |
 | `priority` | list of keys | drop order, most protected first. Unlisted keys go to the end |
 | `prices` | object | price overrides for the estimate: a model id and its prices. See [Your own prices](#your-own-prices) |
+| `oauth_usage` | `true`, `false` | show the usage credits from the OAuth usage cache. Only the value `true` turns it on, and only in this file. Default `false` |
+| `budget` | number, or `{"amount", "reset_day"}` | a budget in USD for one budget period, and the day of the month (1 to 31, UTC) on which a period starts. Default: no budget, reset day 1 |
 
 Environment overrides, useful for one project or one experiment:
 
@@ -210,6 +238,8 @@ BOBBY_STATUSLINE_GLYPHS=unicode
 BOBBY_STATUSLINE_SEGMENTS=+worktree,-agent    # a delta list, not a full set
 BOBBY_STATUSLINE_PRIORITY=vim,ctx,five_hour
 BOBBY_STATUSLINE_SEPARATOR=' * '
+BOBBY_STATUSLINE_BUDGET=500                   # USD for one budget period
+BOBBY_STATUSLINE_BUDGET_RESET_DAY=15          # the period starts on the 15th, 00:00 UTC
 NO_COLOR=1
 ```
 
@@ -218,9 +248,10 @@ the opt-in.
 
 ### Billing detection
 
-`rate_limits` appears only for Claude.ai Pro and Max subscribers, or behind a Claude apps
-gateway with a spend limit, and only after the first API response. Its absence is therefore
-the signal that this session bills by token cost. In `auto` mode a plan session shows the
+`rate_limits` appears only for Claude.ai Pro, Max and Ultra subscribers, or behind a Claude
+apps gateway with a spend limit, and only after the first API response. A plan window in it,
+`five_hour` or `seven_day`, is the signal of a subscription. A `spend_limit` alone is a
+gateway, and a gateway bills by token cost, so that session shows the cost. In `auto` mode a plan session shows the
 5-hour and 7-day windows and hides the cost, and a token-cost session shows the cost and
 hides the windows. One blind spot: at the very first render of a session, before any API
 response, a plan user looks like a token-cost user for one row. Set `billing` explicitly to
@@ -231,7 +262,9 @@ comes from. With both on `auto`, the shape of the payload decides:
 
 | Account | Payload | Row in `auto` | Transcripts read |
 |---|---|---|---|
-| Subscription (Pro, Max) | `rate_limits` present | `5h` and `7d`, no cost segment | no |
+| Subscription (Pro, Max) | `rate_limits` with plan windows | `5h` and `7d`, no cost segment | no |
+| Subscription (Ultra) | `rate_limits` with `seven_day` only | `7d`, no cost segment | no |
+| Claude apps gateway | `rate_limits` with `spend_limit` only | `spend 62% ...` and the cost | no |
 | API key, billed by token | no `rate_limits`, `cost.total_cost_usd` present | `$0.42`, the number from Claude Code, subagents included | no |
 | Partner platform or enterprise gateway | no `rate_limits`, no `cost.total_cost_usd` | `~$0.42 (sub $0.10)`, the estimate | yes |
 
@@ -489,9 +522,174 @@ nothing.
   256 bytes, is taken as an append. The scan goes on from the old offset.
 - The transcript of a session that was removed or rotated cannot be counted.
 
+## Spend across sessions
+
+Each render writes the cost of its session into a local record. The `today`, `month`,
+`week` and `budget` segments add up that record over all sessions. These segments show
+when the cost segment shows, so in `auto` billing on a subscription they are hidden.
+
+```
+budget ~$412/$500 82%   the budget period so far, against the budget. Colored like a window
+today ~$4.20            the current UTC day
+mo ~$120.50             the current budget period, from its reset day
+wk ~$31.10              today and the six days before it
+```
+
+Every figure is an estimate. Claude Code computes `cost.total_cost_usd` at list price, and
+the transcript estimate uses list prices too. On a subscription the figure is the API price
+of your usage, not your bill. With `billing` set to `both`, a subscription row adds
+`(not your bill)` to the last of these segments.
+
+### What a session adds
+
+- The session cost is `cost.total_cost_usd` when the payload has it. Otherwise it is the
+  transcript estimate, when the cost segment shows one. With `cost_source` set to
+  `estimate`, only the estimate is recorded.
+- A render adds the increase since the last render of the session to the current UTC day.
+  A render that finds the same total writes nothing.
+- A payload total that went down to half or less is a counter that started again, and all
+  of it counts. A total that went down by at most 10%, or by at most $0.50, is a render
+  that ran late, and it is ignored. A total between the two becomes the new base and adds
+  nothing, so the steps after it still count.
+- An estimate that went down, for example because its progress file is read again from
+  the start, keeps the old total as the base. The catch-up of that rescan is not counted
+  a second time.
+- Each source keeps its own base, because the payload total and the estimate of one session
+  differ. A source seen for the first time in a session, for example the payload of a
+  session that `catch-up` recorded, sets its base and adds nothing. A source seen again
+  counts from its own base, so a session that goes from one source to the other and back
+  counts each step once.
+- Spend between the last render before 00:00 UTC and the first render after it counts on
+  the new day. The record knows a step only when a render sees it.
+- The lines that Code Mode writes for the tools inside a script (`isVirtual`, model
+  `<synthetic>`) are no API requests. The estimate and the catch-up skip them.
+
+### Days and the budget period
+
+All days are UTC days, whatever your time zone is. The budget period starts at 00:00 UTC on
+`reset_day`. A reset day past the end of a month is that month's last day: 31 is the 30th
+in April and the 28th or 29th in February.
+
+### Files
+
+Everything is under `${CLAUDE_CONFIG_DIR:-~/.claude}/bobby-statusline/spend/`:
+
+- `<session id>.json`: the last total of the session, its source, and what it added on
+  each day. Only the renders of that session write it, so two sessions never write the same
+  file and no lock is needed.
+- `days/<day>/<session id>`: an empty file for each session that spent on that day. A
+  render reads the files of today's sessions only. The lists of the last 41 days are kept.
+- `.days.json`: the sums of the past days. A day that ended does not change, so the first
+  render of a day builds this file from the day lists and the other renders read it. A
+  file built in the first two minutes of a day is built again later, for a render of the
+  previous day that ran late. The build reads at most 4096 session files.
+
+Every file is written to a temporary name and then renamed, with mode 0600. The plugin
+creates its directories with mode 0700. A symlink in place of a directory or a file is
+refused, and nothing is written then. A new session deletes session files that did not
+change for 62 days.
+
+Measured on a record of 1200 sessions over 60 days: about 0.5 milliseconds for the sums on
+a normal render, and about 20 milliseconds on the one render a day that builds `.days.json`.
+
+### Sessions the status line did not see
+
+The record holds only the sessions that rendered this status line. Sessions run with
+`claude -p`, sessions from before the install, and sessions on another machine are not in
+it. The `catch-up` command adds the local ones from their transcripts:
+
+```bash
+python3 bin/bobby-statusline.py catch-up --dry-run    # show what it would add
+python3 bin/bobby-statusline.py catch-up              # the last 40 days
+python3 bin/bobby-statusline.py catch-up --days 7
+```
+
+It reads the transcripts under `${CLAUDE_CONFIG_DIR:-~/.claude}/projects` that changed in the
+last N days (the main transcript or one of its subagent transcripts), with their subagent transcripts, and prices them like the estimate. A request
+counts on the UTC day of its timestamp. A session that already has a record is left alone.
+It opens no connection. It is not part of a render, so it has no time limit.
+
+Limits:
+
+- A session that the status line first sees in the middle adds its whole total at that
+  render, on the current day. The payload has no history by day.
+- When the estimate is the source, the first scan of an old resumed transcript adds its
+  whole history to the current day.
+- The catch-up figure does not include the requests that are in no transcript. See
+  [What this cannot show](#what-this-cannot-show).
+
+## Optional: usage credits from Anthropic (unofficial)
+
+Off by default. On a subscription, the one figure that is real money beyond the plan is the
+usage-credit spend of the month. No payload field carries it, and Anthropic documents no API
+for it. Claude Code's login can read it from an undocumented service:
+
+```
+GET https://api.anthropic.com/api/oauth/usage
+Authorization: Bearer <the access token of your Claude Code login>
+anthropic-beta: oauth-2025-04-20
+```
+
+The shape of the answer comes from open-source clients that call it, not from Anthropic. It
+can change or go away without notice. That is why the segment says `unofficial`.
+
+### Turn it on
+
+1. Add `"oauth_usage": true` to `${CLAUDE_CONFIG_DIR:-~/.claude}/bobby-statusline.json`.
+   No other value and no environment variable turns it on.
+2. Run the refresh once, to see that it works:
+
+   ```bash
+   python3 bin/bobby-statusline-usage.py refresh --verbose
+   python3 bin/bobby-statusline-usage.py status
+   ```
+
+3. Run the refresh on a schedule. The plugin ships no hook and no timer. Pick one:
+   - a cron entry or a systemd user timer, for example every 10 minutes;
+   - a `SessionStart` or `Stop` hook in your own `settings.json` with the command above,
+     without `--verbose`.
+
+   The refresh sends at most one request in 5 minutes, whatever calls it, so a frequent
+   trigger costs nothing. `--force` lowers the wait to 30 seconds.
+
+The row then shows `credits $12.30/$50.00 24% unofficial`: the credits used this month,
+the monthly limit, and the share. `credits off unofficial` means that extra usage is off
+on the account. `old` is added when the figures are more than 2 hours old.
+
+### What it does and does not do
+
+- **The status line never calls the service.** A render reads the cache file
+  `bobby-statusline/oauth-usage.json` and opens no connection, as before. Only
+  `bin/bobby-statusline-usage.py` holds network code.
+- **The token.** The refresh reads it only when the setting is on: from the macOS keychain
+  item that Claude Code writes, otherwise from `${CLAUDE_CONFIG_DIR:-~/.claude}/.credentials.json`.
+  It is used for one request and held in memory only. It is never written, printed or
+  logged. A redirect is refused, so the token cannot follow one to another host. An
+  expired token is not refreshed: the refresh skips, and Claude Code renews the token on
+  its next request.
+- **The request.** One GET, a 5-second timeout for each connect and read, 10 seconds in
+  total, an answer of at most 64 KB, and a proxy from the environment as for any program.
+- **Units.** The figures for credits used and the monthly limit are read as cents, the unit
+  that the open-source clients use. No Anthropic document confirms this. If the segment
+  shows a figure 100 times too small or too large, the unit changed.
+- **macOS.** An expired login in the keychain skips the refresh. The credential file is not
+  tried then, because on macOS the keychain holds the current login.
+- **What is kept.** The cache holds the 5-hour and 7-day percentages, the credits used, the
+  limit, the share and the currency, with the time of the fetch. Nothing else from the
+  answer is kept: no account name, no email address.
+- **Failure.** Any failure keeps the cached figures, writes a short reason, and exits 0
+  without output. `--verbose` and `status` show the reason.
+- **No Admin API key**, now or later. The service reads your own account with your own
+  login.
+
+The repository's `AGENTS.md` allows this one endpoint as the only exception to its network
+egress policy, under these conditions.
+
 ## No network access
 
-The status line opens no connection and a render starts no process. Prices are in the
+The status line opens no connection and a render starts no process. The one script that
+can open a connection to a fixed host is the opt-in `bin/bobby-statusline-usage.py` above,
+which the status line never runs. Prices are in the
 script and in your configuration file. Nothing is downloaded and nothing is sent.
 
 What it reads, all of it local: the payload on standard input, the session transcripts for
@@ -499,7 +697,8 @@ the estimate, the two badge flag files, its configuration file, and the `limit-g
 state.
 
 What it writes: the progress file of the estimate under
-`${CLAUDE_CONFIG_DIR:-~/.claude}/bobby-statusline/usage/`. When `limit-guard` is installed,
+`${CLAUDE_CONFIG_DIR:-~/.claude}/bobby-statusline/usage/`, and the spend record under
+`${CLAUDE_CONFIG_DIR:-~/.claude}/bobby-statusline/spend/`. When `limit-guard` is installed,
 Python also keeps its bytecode cache of the gate script in a `__pycache__` directory next
 to that script, as it does for every module that a program imports. Nothing else.
 
@@ -511,7 +710,8 @@ Two tests guard this:
   `vars()` of a module, a frame, and every `importlib` call except the ones that load the
   `limit-guard` gate from its file. `subprocess` is on the list for `--selftest` only, and
   the test makes sure that a render cannot reach that function. The plugin ships no script
-  other than the two in `bin/`.
+  other than the three in `bin/`. A test proves that the status line script names neither
+  the usage script nor the host of the service.
 - A runtime one. Every fixture is rendered, with and without the estimate, in a process of
   its own under a Python audit hook. The events of the render are compared with the list
   of events that a clean render makes. Every other event fails the test: a socket, a
@@ -806,8 +1006,10 @@ cost is one `python3` start every 30 seconds while the session sits idle.
   The estimate counts subagent cost, but no segment shows a subagent's context.
 - **A cost split when Claude Code supplies the number.** `cost.total_cost_usd` is one
   figure. Only the estimate can show the `(sub ...)` part.
-- **Spend outside this session.** Today, this week, and other sessions are not in the
-  payload. The estimate reads the transcripts of the current session only.
+- **Spend of sessions that are not on this machine.** The spend record is local. Run
+  `catch-up` for the local sessions that the status line did not see.
+- **The real usage-credit spend of a subscription.** It is on claude.ai only. No payload
+  field carries it, and this plugin calls no API.
 
 ## Tests
 
@@ -816,7 +1018,7 @@ cd plugins/bobby-statusline && python3 -m unittest discover -s tests -p 'test_*.
 python3 bin/bobby-statusline.py --selftest
 ```
 
-369 tests cover the golden renders, width fitting at nine widths, badge hardening (symlink,
+475 tests cover the golden renders, width fitting at nine widths, badge hardening (symlink,
 oversize, escape bytes, whitelist), the billing modes, the color thresholds, both layouts,
 the configuration layers, the prompt cache states and colors, the pause state, the
 `limit-guard` bridge including an old gate and a raising gate, the slash command's contract,
@@ -829,6 +1031,20 @@ transcripts, truncated and replaced transcripts, named pipes, every symlink case
 progress file of the wrong shape), every row of the price table, the row matching, the
 long-prompt rate, the cost sources for the three account shapes, payload fields of the
 wrong type or of an absurd size, and the absence of network code (`TestNoEgress`).
+
+For the spend record they cover the Ultra payload, the gateway payload, the record of each
+cost step, the counter that starts again, the late render, the change of source, broken
+and symlinked files, the day lists, the cache of past days, the budget period at the reset
+day in UTC with a local time zone 14 hours ahead, concurrent writers from eight processes,
+a Code Mode transcript, and the `catch-up` command.
+
+For the OAuth usage opt-in they cover: off unless `"oauth_usage": true` (no credential read,
+no request), the rate limit, the lock, failures that keep the cache, an expired token, a
+symlinked or malformed credential file, a token that could inject a header, the token kept
+out of the cache and the output, the segment and its `unofficial` and `old` labels, and a
+render with the opt-in on under the audit hook. The HTTP code runs against the TLS listener
+on `127.0.0.1`: the request headers, a refused redirect, an error status and the size limit.
+No test reaches a real host.
 
 For the price update script they cover the questions and the terminal check, input that
 was typed before a question, the banner, the configuration file in each bad state and a
