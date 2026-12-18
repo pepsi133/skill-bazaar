@@ -53,6 +53,26 @@
       "description": "Controls for counting, searching and claiming absence across a corpus of files or binaries: denominators that symlinks inflate, a grep that is a shell function, positive and discrimination controls, indirect references that defeat a direct search, the backward window for a register load, and addresses that shift between versions."
     },
     {
+      "name": "blind-analysis-hygiene",
+      "source": "./skills/blind-analysis-hygiene",
+      "description": "Keep a blind analysis blind and prove it afterwards: inventory every reachable input, seal by content and by moving files rather than by promise, and label each claim of independent discovery with a provenance level that defaults to unknown when the check is skipped."
+    },
+    {
+      "name": "adversarial-claim-review",
+      "source": "./skills/adversarial-claim-review",
+      "description": "Attack a finished technical claim with evidence before its recipient does: split assertions from evidence, relabel inference written as observation, build a precondition ledger for reachability, hunt alternative explanations, test reproduction from the document alone, and return survives, survives narrowed or does not survive per assertion."
+    },
+    {
+      "name": "differential-device-testing",
+      "source": "./skills/differential-device-testing",
+      "description": "Compare two software or firmware versions on a single stateful device that cannot be cloned: fix the capture set before any change, measure a same-version noise floor, fix the predictions in writing before the change, change exactly one thing, then diff, filter and score against the predictions, strictly in sequence and with n=1 stated."
+    },
+    {
+      "name": "binary-build-diff",
+      "source": "./skills/binary-build-diff",
+      "description": "Narrow two builds of the same software or firmware image to the binaries that actually changed: census both trees to a file, level build noise, diff, intersect the per-architecture string and symbol changes where size-delta ranking fails, and match functions between builds on invariants when symbols are stripped."
+    },
+    {
       "name": "ontrak-adu218",
       "source": "./skills/ontrak-adu218",
       "description": "Drive an Ontrak ADU218 relay and opto-input box safely through the adu CLI: a channel is resolved from the operator's wiring map or refused, the guard narrows the bench to the channels one session needs, every write is read back, and the exit codes name the next step."
