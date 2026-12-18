@@ -18,6 +18,9 @@ import tempfile
 import time
 import unittest
 
+# A DNS host name in source text: labels joined by dots, the last one alphabetic.
+HOST_NAME = re.compile(r"(?<![A-Za-z0-9.\-])(?:[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,}(?![A-Za-z0-9\-])")
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 SCRIPT = os.path.join(ROOT, "bin", "bobby-statusline.py")
@@ -6175,7 +6178,8 @@ class TestCreditsSegment(Base):
                 if not os.path.isfile(path):
                     continue
                 with open(path, encoding="utf-8") as fh:
-                    named = "anthropic.com" in fh.read()
+                    hosts = {h.lower() for h in HOST_NAME.findall(fh.read())}
+                named = any(h == "anthropic.com" or h.endswith(".anthropic.com") for h in hosts)
                 self.assertEqual(named, name == "bobby-statusline-usage.py", name)
 
     def test_the_render_with_the_service_on_opens_no_connection(self):
