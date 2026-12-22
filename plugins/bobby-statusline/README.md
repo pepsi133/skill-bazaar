@@ -660,7 +660,7 @@ on the account. `old` is added when the figures are more than 2 hours old.
 
 - **The status line never calls the service.** A render reads the cache file
   `bobby-statusline/oauth-usage.json` and opens no connection, as before. Only
-  `bin/bobby-statusline-usage.py` holds network code.
+  `bin/bobby-statusline-usage.py` holds the code that calls it.
 - **The token.** The refresh reads it only when the setting is on: from the macOS keychain
   item that Claude Code writes, otherwise from `${CLAUDE_CONFIG_DIR:-~/.claude}/.credentials.json`.
   It is used for one request and held in memory only. It is never written, printed or
@@ -690,7 +690,7 @@ egress policy, under these conditions.
 The status line opens no connection and a render starts no process. The one script that
 can open a connection to a fixed host is the opt-in `bin/bobby-statusline-usage.py` above,
 which the status line never runs. Prices are in the
-script and in your configuration file. Nothing is downloaded and nothing is sent.
+script and in your configuration file. A render downloads nothing and sends nothing.
 
 What it reads, all of it local: the payload on standard input, the session transcripts for
 the estimate, the two badge flag files, its configuration file, and the `limit-guard`
@@ -1008,8 +1008,9 @@ cost is one `python3` start every 30 seconds while the session sits idle.
   figure. Only the estimate can show the `(sub ...)` part.
 - **Spend of sessions that are not on this machine.** The spend record is local. Run
   `catch-up` for the local sessions that the status line did not see.
-- **The real usage-credit spend of a subscription.** It is on claude.ai only. No payload
-  field carries it, and this plugin calls no API.
+- **The real usage-credit spend of a subscription, by default.** No payload field carries it.
+  It is on claude.ai. The opt-in refresh script can read it from an undocumented service: see
+  [Optional: usage credits from Anthropic](#optional-usage-credits-from-anthropic-unofficial).
 
 ## Tests
 
