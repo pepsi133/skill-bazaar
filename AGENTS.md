@@ -199,7 +199,9 @@ skill ships its functionality and its documentation, nothing else: no audit repo
 process notes, no work logs.
 
 `.githooks/pre-push` lists what a push would publish and asks `Push? [y/N]`. It is off until
-you link it in your clone: `ln -s ../../.githooks/pre-push .git/hooks/pre-push`.
+you link it in your clone: `ln -s ../../.githooks/pre-push .git/hooks/pre-push`. After the audit
+and the user's confirmation, an agent without a terminal runs `PUBLIC_PUSH_OK=1 git push`. Never
+export that variable.
 
 Write every file as if it were already public, because it is. Skills here are written from
 real work, and that is the leak path: private detail travelling here as context.
