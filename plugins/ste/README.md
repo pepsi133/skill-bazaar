@@ -271,6 +271,7 @@ plugins/ste/
 │   └── simple-english/          VENDORED (MIT), one frontmatter patch
 ├── prompts/system-prompt.md     VENDORED, unmodified (MIT)
 ├── vendor/LICENSE.SimpleEnglish-MIT
+├── vendor/LICENSE.caveman-MIT   for the code from caveman in hooks/
 ├── tests/                       node:test, no dependencies
 └── UPSTREAM.md                  pin, hashes, exclusions, security review
 ```
@@ -446,7 +447,9 @@ None of these blocks use.
 The bridge is MIT, matching this repository. `skills/simple-english/` and
 `prompts/system-prompt.md` are vendored from `AminBlg/SimpleEnglish` under MIT
 (Copyright (c) 2026 AminBlg), with one frontmatter patch. Pin, per-file hashes, the patch,
-exclusions and the security review are in [UPSTREAM.md](UPSTREAM.md).
+exclusions and the security review are in [UPSTREAM.md](UPSTREAM.md). Parts of `hooks/` come
+from `JuliusBrussee/caveman` under MIT (Copyright (c) 2026 Julius Brussee): the license is
+[vendor/LICENSE.caveman-MIT](vendor/LICENSE.caveman-MIT), and UPSTREAM.md lists the parts.
 
 ## References
 

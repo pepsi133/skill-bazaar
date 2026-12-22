@@ -4,7 +4,7 @@ This plugin is two things in one directory:
 
 | Part | Origin | License |
 |---|---|---|
-| The bridge (`hooks/`, `skills/ste/`, `tests/`, `README.md`, this file) | Written for this repo | MIT |
+| The bridge (`hooks/`, `skills/ste/`, `tests/`, `README.md`, this file) | Written for this repo, except the parts of `hooks/` from caveman: see [Code from caveman](#code-from-caveman) | MIT |
 | The ruleset (`skills/simple-english/`, `prompts/system-prompt.md`) | Vendored from `AminBlg/SimpleEnglish` | MIT |
 
 ## Upstream
@@ -27,10 +27,27 @@ This plugin is two things in one directory:
 The files were copied from a read-only clone of upstream checked out at the pinned commit.
 Upstream code was never executed.
 
+## Code from caveman
+
+Two files in `hooks/` hold code from caveman. They are not vendored files, so
+`scripts/vendor-sync.sh` does not check them.
+
+- **Repository:** https://github.com/JuliusBrussee/caveman
+- **Commit:** `ef6050c5e1848b6880ff47c32ade1a608a64f85e`
+- **License:** MIT, Copyright (c) 2026 Julius Brussee — full text at
+  [`vendor/LICENSE.caveman-MIT`](vendor/LICENSE.caveman-MIT), byte-identical to `LICENSE`
+  at that commit
+
+| File here | From caveman |
+|---|---|
+| `hooks/ste-mode-tracker.js` | The six prompt patterns and the `/caveman-stats` pattern, copied verbatim from `hooks/caveman-mode-tracker.js`, and the parsing of the `/caveman` command, adapted from it |
+| `hooks/ste-config.js` | The mode list, copied from `hooks/caveman-config.js`, and the config path, default mode and hardened read and write code, adapted from it. The list of one-shot modes, from `hooks/caveman-mode-tracker.js` |
+
 ## Vendored files
 
 `sha256`, computed against the pinned commit and against the copies in this directory
-(identical, except the one patched file noted above).
+(identical, except the one patched file noted above). The caveman license is compared with
+the caveman commit above.
 
 | Path | sha256 |
 |---|---|
@@ -41,8 +58,9 @@ Upstream code was never executed.
 | `skills/simple-english/references/use-cases.md` | `6c5b342f706d346255466b86400d11d558c4db677a2f7ca5ec4dedb978df8a7c` |
 | `skills/simple-english/references/word-swaps.md` | `e6cbc5677e3a910190eedf3d87fce49540b42863a6f2166cd1211dcce2074378` |
 | `vendor/LICENSE.SimpleEnglish-MIT` | `10b2f9435643bae609e4c1a7690131b2aeb6941e9d867e934bc80619935a6f8f` |
+| `vendor/LICENSE.caveman-MIT` | `5eb826cd03151bcc7cce3f80d40e87733237fedfc6c36d6908aca5fd650a0bdb` |
 
-Seven files, about 43 KB. Regenerate the table with:
+Eight files, about 44 KB. Regenerate the table with:
 
 ```
 cd plugins/ste && find skills/simple-english prompts vendor -type f | sort | xargs sha256sum
@@ -88,7 +106,8 @@ Static, read-only review of upstream at the pinned commit. No upstream code was 
 **Result: no findings of concern.** Note that the two vendored artifacts are Markdown
 prose, not code: nothing in `skills/simple-english/` or `prompts/system-prompt.md`
 executes. The whole executable surface of this plugin is the three Node files in `hooks/`,
-which were written here and are covered by `tests/`.
+which were written here, except the parts listed in
+[Code from caveman](#code-from-caveman), and are covered by `tests/`.
 
 ## Bumping the pin
 
