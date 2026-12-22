@@ -82,4 +82,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how to add skills, plugins, and MCP s
 
 [MIT License](LICENSE) for this repository's own code and docs. Vendored third-party
 plugins keep their upstream license alongside their files (e.g.
-`plugins/ste/vendor/LICENSE.SimpleEnglish-MIT`, MIT, © AminBlg); each such directory has an `UPSTREAM.md` naming the pin and license.
+`plugins/ste/vendor/LICENSE.SimpleEnglish-MIT`, MIT, © AminBlg, and
+`plugins/ste/vendor/LICENSE.caveman-MIT`, MIT, © Julius Brussee); each such directory has an `UPSTREAM.md` naming the pin and license.

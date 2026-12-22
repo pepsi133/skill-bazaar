@@ -54,6 +54,8 @@ const STE_COMMAND_RE = /^\/ste(?::ste)?(?:\s+(\S+)(?:\s+(.*?))?)?\s*$/;
 const CAVEMAN_STATS_RE = /^\/caveman(?::caveman)?-stats(?:\s+(.*))?$/;
 
 // Copied verbatim from caveman-mode-tracker.js.
+// MIT, Copyright (c) 2026 Julius Brussee: see ../vendor/LICENSE.caveman-MIT.
+// CAVEMAN_STATS_RE above is from the same file. ../UPSTREAM.md lists every part.
 const CAVEMAN_ACTIVATE_RE_A = /\b(activate|enable|turn on|start|talk like)\b.*\bcaveman\b/i;
 const CAVEMAN_ACTIVATE_RE_B = /\bcaveman\b.*\b(mode|activate|enable|turn on|start)\b/i;
 const CAVEMAN_NEGATION_RE = /\b(stop|disable|turn off|deactivate)\b/i;
