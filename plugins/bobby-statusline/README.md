@@ -115,7 +115,7 @@ is dropped last.
 | 1 | pause | `limit-guard` state | `PAUSED >14:05` | on |
 | 2 | vim mode | `vim.mode` | `INSERT` | on |
 | 3 | badges | flag files | `[CAVEMAN:FULL] [STE]` | on |
-| 4 | context | `context_window` | `ctx 132k/1M (13%)` | on |
+| 4 | context | `context_window` | `ctx 132k/1M (13%)`, `ctx 201k/1M (20%) compact 50%` | on |
 | 5 | 5 hour | `rate_limits.five_hour` | `5h 26% >03:20` | auto |
 | 6 | 7 day | `rate_limits.seven_day` | `7d 14% >Wed 11:00` | auto |
 | 7 | gateway spend limit | `rate_limits.spend_limit` | `spend 62% ~$314/$500 mo >Tue 00:26` | when present |
@@ -147,6 +147,96 @@ gateway computes `used_usd` from token counts, so the dollar figures are an esti
 period shows as `mo`, `wk` or `day`. The percentage is shown between 0 and 999. When the dollar fields are absent, the segment shows
 the percentage alone. When the period already reset, it shows `spend ?%`.
 
+The context segment shows the tokens in the context window, the size of the window, and the
+share that is used: `ctx 132k/1M (13%)`. The count is input tokens plus output tokens. The
+segment calculates the percentage from that count and the window size, not from
+`used_percentage`, and cuts it to a whole number without rounding: 21.9% shows as `(21%)`.
+The row shortens both numbers, so the percentage can differ from the ratio of the two
+printed numbers. For a window of 100k to 1M tokens that is a whole number of thousands,
+the difference is less than one point. Above 1M it can be more, because the row rounds the
+count to a tenth of a million: `ctx 1.5M/1.5M (97%)`.
+
+Since Claude Code 2.1.336, in a local session, `context_window.used_percentage` is the
+input tokens as a percentage of the auto-compact window, or of the window size when
+auto-compact is off. The auto-compact window can be smaller than the window of the model,
+and the payload has no field for its size. So the segment adds the reported percentage as a
+second figure, with the label `compact`. The documentation gives this definition for a
+local session. The row cannot tell what kind of session it is in, so it uses the label in
+every session:
+
+```
+ctx 201k/1M (20%) compact 50%
+```
+
+Read it as: 201k of 1M tokens are in the window, which is 20% of it, and 50% of the
+auto-compact window is used. Compaction runs before that figure reaches 100: at about 367k
+tokens of a 400k window, by the Claude Code documentation. The figure is shown between 0
+and 999.
+
+The second figure shows when `used_percentage` is more than 2.5 points above the input
+tokens as a percentage of the window size. Neither number is rounded for that comparison.
+Output tokens are not part of it, because `used_percentage` does not count them. The
+documentation says so, and a payload from Claude Code 2.1.358 agrees: at 42,539 input tokens
+in a window of 1M the figure was 11, a whole number, and it stayed at 11 when the output
+tokens went from 2 to 3,630. So the segment shows one percentage when the two limits are
+equal: with auto-compact off, with an auto-compact window as large as the window of the
+model, and with Claude Code before 2.1.336. This holds for a percentage that counts input
+tokens alone. A percentage that counts output tokens too, which is not ruled out for a
+payload from before 2.1.336, gets the label after a long response although the two limits
+are equal. A reported percentage that is not higher never gets the label, because an
+auto-compact window is never larger than the window of the model.
+
+The first figure includes output tokens and the comparison does not. So after a response
+with many output tokens the row can show two equal figures, or a first figure that is the
+higher one: `ctx 232k/1M (23%) compact 23%`, `ctx 264k/1M (26%) compact 23%`.
+
+The script keeps no state between renders, and Claude Code reports a whole number. So while
+the difference is near 2.5 points, the label can come and go from one response to the next.
+That time is short when the auto-compact window is much smaller than the window of the
+model, and long when the two are close in size. The label is about 12 characters wide, so
+a segment of lower priority can leave and come back with it.
+
+The color is that of the highest figure that the segment prints. A figure that is not on
+the row decides no color.
+
+When the payload has a token count and no `used_percentage`, the segment shows the count
+and its percentage alone. When it has a token count and a `used_percentage` that is not a
+number, it shows `ctx ?%`. When it has a percentage and no count that can be shown, the
+segment shows `ctx 50%`: the reported percentage alone, without the label. It is the figure
+that carries `compact` in the longer form, so since Claude Code 2.1.336 it is a share of the
+auto-compact window. There is no count that can be shown with no window size, with no
+input tokens (after `/compact`, until the next response), with a negative count, with a
+window above 10^12 tokens, and with a count above the window size. So when output tokens
+take the count above the window size, the row changes from the count form to this form.
+The percentage can go down at that moment, and it is then a share of the other limit:
+`ctx 198k/200k (99%)` becomes `ctx 95%`. `demo compact-window` renders the segment with
+both figures.
+
+A number can arrive as a JSON number or as a string that Python reads as a number, such as
+`"50"`. That is as in the earlier versions. A percentage above the range of a
+floating-point number shows `ctx ?%`. A token field above that range, or one that is not a
+number, is read as 0.
+
+### The forms of the context segment
+
+A person or a tool that reads this segment meets five forms:
+
+| Form | Example | What each percentage is |
+|---|---|---|
+| count | `ctx 132k/1M (13%)` | input plus output tokens as a share of `context_window_size`, cut to a whole number |
+| count with a second figure | `ctx 201k/1M (20%) compact 50%` | in the parentheses: the same share. After `compact`: `used_percentage` |
+| short | `ctx compact 85%` | `used_percentage` |
+| bare | `ctx 50%` | `used_percentage` |
+| unknown | `ctx ?%` | no figure |
+
+The figure in the parentheses changed its meaning in version 0.5.0. Before, it was
+`used_percentage`. Now it is the share of the whole window, and `used_percentage` is on the
+row only after the word `compact` and in the bare form. In the count form with one figure
+`used_percentage` is not on the row: it is at most 2.5 points above the input share, or it
+is lower. A narrow row changes the form with two figures to the count form or to the short
+form, so the one figure that stays is not always the same quantity. Read the word `compact`
+and the parentheses, not only the number.
+
 When a value has not arrived yet, the segment shows a question mark rather than a zero:
 `ctx ?%`, `5h ?%`, `$?`. The segment keeps its place, so the row does not reshuffle when the
 first API response lands. A question mark also appears in four cases where the number
@@ -162,7 +252,8 @@ exists but cannot be trusted:
 - The context segment falls back to `ctx 13%` without the token counts when
   `total_input_tokens` plus `total_output_tokens` exceeds the window size. Input includes
   cache reads and writes, so that sum can run past the window, and `ctx 1.2M/1M (13%)` would
-  read as a fault. The percentage is the authoritative number.
+  read as a fault. The percentage is the reported `used_percentage`, so it is a share of the
+  auto-compact window where Claude Code reports that.
 
 ## How it fits the width
 
@@ -171,13 +262,24 @@ connecting it to the terminal, so `tput cols` and every language-level width cal
 nothing useful. This script reads `COLUMNS` and falls back to 80.
 
 If the joined row is wider than `COLUMNS`, the lowest-priority segment is dropped and the
-row is measured again. There is no abbreviation and no wrapping. The documentation says
-long output "may get truncated or wrap awkwardly", which is undefined behavior rather than
-a layout, so the row is kept inside the width by construction.
+row is measured again. There is no wrapping, and there is one abbreviation: when the turn of
+a context segment with two figures comes, it first changes to a short form with one figure,
+and it is dropped at its next turn. The short form is `ctx compact 85%` when the reported
+figure is 70 or above and is not lower than the share of the count, as it is before the row
+cuts it to a whole number. In every other case it is the count with its percentage,
+`ctx 201k/1M (20%)`. So when either figure is 70 or above, the short form keeps the higher
+one, and its color is the color of the figure that it prints. With a count share of 70.4
+and a reported 70 the row prints `ctx 140k/200k (70%) compact 70%`, and its short form is
+the count. A segment that was dropped before the short form was chosen does not come
+back, even when the shorter row has room for it. The documentation says long output "may
+get truncated or wrap awkwardly", which is undefined behavior rather than a layout, so the
+row is kept inside the width by construction.
 
 One segment always survives. If even the most protected segment is wider than the terminal,
 it is cut to fit rather than dropped, because a truncated `PAUSE` still tells you the session
-is paused and a blank row looks like the script crashed.
+is paused and a blank row looks like the script crashed. The short form of the context
+segment is cut in the same way: alone on a row of 13 columns, `ctx compact 96%` shows as
+`ctx compact 9`, which reads as a lower figure.
 
 ```
 COLUMNS = 200   nothing dropped
@@ -1002,6 +1104,8 @@ cost is one `python3` start every 30 seconds while the session sits idle.
   session id and the transcript, so they lose nothing.
 - **A cost on the first render of a session.** The transcript file does not exist before
   the first response, so the estimate shows `$?` for that one row.
+- **The size of the auto-compact window.** No payload field carries it. The context segment
+  shows the share of that window that is used, not the limit in tokens.
 - **Subagent tokens in the context segment.** `context_window` describes the main session.
   The estimate counts subagent cost, but no segment shows a subagent's context.
 - **A cost split when Claude Code supplies the number.** `cost.total_cost_usd` is one
@@ -1019,12 +1123,21 @@ cd plugins/bobby-statusline && python3 -m unittest discover -s tests -p 'test_*.
 python3 bin/bobby-statusline.py --selftest
 ```
 
-475 tests cover the golden renders, width fitting at nine widths, badge hardening (symlink,
+504 tests cover the golden renders, width fitting at nine widths, badge hardening (symlink,
 oversize, escape bytes, whitelist), the billing modes, the color thresholds, both layouts,
 the configuration layers, the prompt cache states and colors, the pause state, the
 `limit-guard` bridge including an old gate and a raising gate, the slash command's contract,
 and one regression test per fixed defect (`TestAuditRegressions`, nine tests). Each of those
 fails against the code as it stood before its fix.
+
+For the context segment they cover the two figures, the color of each form, the 2.5-point
+rule, output tokens of 8k and 32k with equal and with different limits, a payload with no
+percentage, a payload with no count, the payload before the first response and after
+`/compact`, numbers too large to show, a reported figure outside 0 to 999, a boolean in
+place of a count, a count equal to the window, a reported figure equal to the count share,
+and both short forms at narrow widths and in both layouts (`TestContextWindow`). The
+fixtures `ultra.json` and `high-usage.json` keep the older shape of the payload: their
+`used_percentage` is the share of input plus output tokens.
 
 For the estimate they cover the ledger (one count for each message id, main and subagent
 totals, incremental reads, the time limit, a 10 MB line, the three limits on the list of
@@ -1072,7 +1185,8 @@ to ignore red.
 
 ## Not in this version
 
-- Abbreviated segment forms, so a narrow terminal shrinks instead of dropping.
+- Abbreviated forms of the other segments, so a narrow terminal shrinks instead of dropping.
+  Only the context segment has a short form.
 - Bars in place of percentages.
 - A `subagentStatusLine` variant. That input is a different shape: a `tasks` array with a
   per-row `columns` field.
