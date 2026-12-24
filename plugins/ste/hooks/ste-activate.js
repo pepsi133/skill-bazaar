@@ -12,13 +12,16 @@
 // (src/hooks/simple-english-activate.js @ 34855f2a). See README "Verified behavior".
 //
 // Node standard library only. No network. Reads only files inside this plugin,
-// plus this plugin's own state file. Writes one file: the status flag
+// plus this plugin's own state file. When that file holds a caveman mode and
+// leaves the tracking switch on "auto", it also reads two of Claude Code's
+// records for this user (ste-config.js isCavemanEnabled): a stored mode counts
+// only while the bridge tracks caveman. Writes one file: the status flag
 // (ste-config.js syncStatusFlag), so a status line shows the state this
 // session starts in, also when state.json does not exist yet.
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { readState, syncStatusFlag, INDEPENDENT_CAVEMAN_MODES } = require('./ste-config');
+const { absoluteOrNull, effectiveState, readState, syncStatusFlag, INDEPENDENT_CAVEMAN_MODES } = require('./ste-config');
 
 // Claude Code caps hook stdout at 10,000 characters; above that the output is
 // written to a file and replaced by a preview, which defeats the hook. Upstream
@@ -59,8 +62,11 @@ function stripFrontmatter(content) {
   return content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '');
 }
 
+// Claude Code sets CLAUDE_PLUGIN_ROOT to an absolute path. A value that is not
+// absolute is ignored: it would be resolved against the working directory, and
+// the prompt file under it goes into model context.
 function pluginRoot() {
-  return process.env.CLAUDE_PLUGIN_ROOT || path.join(__dirname, '..');
+  return absoluteOrNull(process.env.CLAUDE_PLUGIN_ROOT) || path.join(__dirname, '..');
 }
 
 function promptPath(root) {
@@ -105,7 +111,11 @@ function main() {
   const state = readState();
   // syncStatusFlag never throws. A failed flag write costs only the badge.
   syncStatusFlag(state.ste);
-  const out = buildContext(state, readPrompt(pluginRoot()));
+  // A stored caveman mode is reported only while the bridge tracks caveman.
+  // Otherwise the block says "off" and names no mode. With ste off this hook
+  // emits nothing, so it does not read the records either.
+  const shown = state.ste ? effectiveState(state) : state;
+  const out = buildContext(shown, readPrompt(pluginRoot()));
   if (out) {
     process.stdout.write(out);
   }

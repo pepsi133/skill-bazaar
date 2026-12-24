@@ -41,7 +41,7 @@ Two files in `hooks/` hold code from caveman. They are not vendored files, so
 | File here | From caveman |
 |---|---|
 | `hooks/ste-mode-tracker.js` | The six prompt patterns and the `/caveman-stats` pattern, copied verbatim from `hooks/caveman-mode-tracker.js`, and the parsing of the `/caveman` command, adapted from it |
-| `hooks/ste-config.js` | The mode list, copied from `hooks/caveman-config.js`, and the config path, default mode and hardened read and write code, adapted from it. The list of one-shot modes, from `hooks/caveman-mode-tracker.js` |
+| `hooks/ste-config.js` | The mode list, copied from `hooks/caveman-config.js`, and the config path, default mode and hardened read and write code, adapted from it. The list of one-shot modes, from `hooks/caveman-mode-tracker.js`. The check for a standalone install (the two hook file names, the form of the hook command and where the hooks are registered), adapted from `hooks/install.sh` |
 
 ## Vendored files
 
