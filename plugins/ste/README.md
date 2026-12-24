@@ -36,8 +36,8 @@ Stated once, in the text this plugin injects at `SessionStart`. Nothing else res
 The bridge does not decide *when* to switch — caveman's own Auto-Clarity list already
 decides that. It only decides *what style to switch to*.
 
-When caveman is off, the injected block says so instead: STE is the sole style, there is
-nothing to yield to.
+When caveman is off, or the bridge does not track it, the injected block says so instead:
+STE is the sole style, there is nothing to yield to.
 
 ## Install
 
@@ -63,21 +63,115 @@ brevity.
 |---|---|
 | `/ste:ste on` | Turn the bridge on. Re-injects the ruleset immediately, so it applies to the current turn. |
 | `/ste:ste off` | Turn the bridge off. `SessionStart` then emits nothing at all. |
-| `/ste:ste status` | Report both values: `ste` and the caveman mode the bridge believes is active. |
+| `/ste:ste status` | Report `ste`, the caveman mode the bridge believes is active, the `caveman tracking` switch, and whether the check finds caveman. It reports caveman as off while the bridge does not track it. |
+| `/ste:ste caveman auto\|on\|off` | Set the switch that says whether the bridge tracks caveman. See [When the bridge tracks caveman](#when-the-bridge-tracks-caveman). |
 
 A bare `/ste`, or an argument the plugin does not recognise, reports rather than toggles. A
 typo must not silently flip the style. Extra words after a good argument (`/ste on junk`) are
 ignored, but not in silence: the command runs and the reply names what it dropped.
 
-**`/ste off` makes this plugin inert.** It then parses no caveman command, reads none of
-caveman's files, and writes nothing at all. Everything in the rest of this section is gated
-on `ste` being on.
+**`/ste off` makes the caveman half inert.** The plugin then parses no caveman command,
+reads none of caveman's files, and writes neither file. The watching that the rest of this
+section describes is gated on `ste` being on. The `/ste` commands in the table above are
+not: `/ste status` still reads the records of the check, and `/ste caveman on` still
+writes `state.json`.
+
+**A command that tries a write and fails says so.** When `/ste on`, `/ste off` or
+`/ste caveman …` tries to write `state.json` and the write fails, the reply says that the
+state file could not be written, in place of the confirmation. The status flag then stays
+as it was. A command for a value that is already set tries no write. The reply to
+`/ste caveman …` then says "already" and does not say "saved". The reply to `/ste on` and
+`/ste off` still says "saved": see Limitations.
 
 The plugin also *watches* caveman's own commands and natural-language phrases, using the
 same patterns caveman's `hooks/caveman-mode-tracker.js` uses, so that both plugins agree on
 what a sentence means: `/caveman <mode>`, a bare `/caveman`, `stop caveman`, "turn off
 caveman", "normal mode", and the activation phrasings. `/caveman-stats` changes nothing,
 exactly as it changes nothing in caveman.
+
+### When the bridge tracks caveman
+
+The caveman patterns match ordinary sentences. "Does caveman have a mode for commit
+messages?" matches an activation pattern, although it only mentions caveman. So the plugin
+does not trust a prompt to tell it that caveman exists. A switch decides, and it has three
+values:
+
+| Command | The bridge tracks caveman |
+|---|---|
+| `/ste:ste caveman auto` | Only while a check finds caveman installed and enabled for this user. This is the default. |
+| `/ste:ste caveman on` | Always, whatever the check finds. Use it for a caveman that the check cannot see. |
+| `/ste:ste caveman off` | Never. Use it when caveman is installed but must not change what the bridge says. |
+
+**Only the exact command changes the switch.** The whole prompt must be `/ste` or
+`/ste:ste`, the word `caveman`, and one of the three values, on one line. Spaces or tabs
+separate the three parts, and spaces or tabs can stand before the command and after the
+value. Nothing else follows the value. Letter case does not count, as it does not for
+`/ste on` and `/ste off`: `/STE CAVEMAN ON` is the same command. The command is at most
+200 characters from the `/` to the end of the value: a longer prompt is never the exact
+command, however it is spaced.
+
+Every other prompt changes nothing. That includes a sentence that mentions these words, a
+prompt with more words after the value (`/ste caveman on or off?`), a second value, a line
+break anywhere in the command, a separator that is not a space or a tab (a no-break space,
+for example), punctuation after the value, and a `prompt` field that is not a string. A
+prompt that starts with `/ste caveman` followed by white space or nothing, and that is not
+the exact form, gets the status, with one line in front that says that the switch did not
+change and shows the exact form. A one-line prompt such as `/ste caveman-on` gets the
+plain status, as every unknown `/ste` argument on one line does. This is
+stricter than `/ste on junk`, which runs and names the words that it dropped: the switch
+decides what later prompts can store, so a question about the command must not set it.
+
+The value is `cavemanTracking` in `state.json`, so it applies to every session of this
+user, not to one project. The file holds the key only while the value is not `auto`.
+
+**The check that `auto` uses** reads two files of the user and says "yes" when one of
+these is true:
+
+- **The caveman plugin is installed at user scope and enabled.** The user settings file
+  (`${CLAUDE_CONFIG_DIR:-~/.claude}/settings.json`) sets a `caveman@<marketplace>` id to
+  `true` in `enabledPlugins`. `installed_plugins.json` under the plugins root
+  (`${CLAUDE_CONFIG_DIR:-~/.claude}/plugins`, or the directory that
+  `CLAUDE_CODE_PLUGIN_CACHE_DIR` names) holds an install record for the same id, with the
+  scope `user` and an install path that is an absolute path to a directory on disk. The
+  marketplace part of the id holds no white space.
+- **caveman's standalone hooks are registered.** The user settings file has a
+  `SessionStart` hook whose command is `node` and the path of `caveman-activate.js`, or a
+  `UserPromptSubmit` hook whose command is `node` and the path of
+  `caveman-mode-tracker.js`. caveman's `hooks/install.sh` writes these entries at the
+  pinned commit. The check compares the text of the command: a command of another shape
+  does not count, also when it names the file. Only an absolute path counts, and only
+  when a regular file is at that path. The installer at the pinned commit writes absolute
+  paths. A hand-written entry with a path that is not absolute is not detected, also when
+  the path starts with `~/`, `$HOME/` or `${HOME}/`: the check expands nothing and does
+  not look such a path up. `/ste caveman on` tracks that caveman anyway.
+
+The check reads no settings file of a project. It does not open `.claude/settings.json`
+or `.claude/settings.local.json`, and it does not read `CLAUDE_PROJECT_DIR`. It resolves
+no relative path against the working directory: a relative install path in the record does
+not count, and neither does a relative path in a hook command. The two files of the
+check, like `state.json`, are in directories that environment variables choose. See
+[Which environment variables choose the files](#which-environment-variables-choose-the-files).
+
+While the bridge does not track caveman:
+
+- The `UserPromptSubmit` hook parses no caveman command. It does not change `caveman` in
+  `state.json`, it does not write caveman's `config.json`, and it adds no line to the turn.
+- The `SessionStart` block and `/ste status` report caveman as off. They do not name a mode
+  that `state.json` holds from an earlier time. The file is not changed, so the bridge
+  reports that mode again when it tracks caveman again.
+- `/ste on`, `/ste off` and the `ste` value work as before.
+
+The check only reads. It opens no connection and starts no process. It fails closed: a
+file that is missing, or that is not a readable JSON object within 1 MiB, means "not
+installed", and so does a hook entry whose path is not absolute or names no regular file.
+The hooks do not run the check when no outcome depends on it: for a prompt that names
+neither caveman nor "normal mode" while no caveman mode is stored, and while the switch is
+`on` or `off`. The exceptions are `/ste caveman auto` and the status report in all its
+forms, which report what the check finds whatever the switch says. The status report is
+the reply to `/ste status`, to a bare `/ste`, to an unknown argument (`/ste foo`,
+`/ste caveman-on`) and to a prompt that starts like the switch command and is not the
+exact form (`/ste caveman`, `/ste caveman on or off?`). Limitations lists what the check
+cannot see.
 
 ### What earns a write, and what does not
 
@@ -134,6 +228,9 @@ Two files, one for each half, plus a status flag that a status line reads.
                                         │
                                         └──> read by ste-activate.js at SessionStart
 
+/ste caveman on|off ──────────> the same file, one more key:
+                                 "cavemanTracking": "on"   (absent for "auto")
+
 /caveman full ────────────────> $XDG_CONFIG_HOME/caveman/config.json
   (also an explicit             {"defaultMode": "full", ...your other keys...}
    "stop caveman")
@@ -150,10 +247,46 @@ Two files, one for each half, plus a status flag that a status line reads.
 `$XDG_CONFIG_HOME` falls back to `~/.config` (and to `%APPDATA%` on Windows), matching
 caveman's own resolver. A missing state file means the defaults.
 
+### Which environment variables choose the files
+
+| Variable | What it chooses |
+|---|---|
+| `XDG_CONFIG_HOME` | The directory that holds `ste/state.json` and `caveman/config.json`. |
+| `STE_CONFIG_DIR` | A directory that holds `ste/state.json`, in place of `XDG_CONFIG_HOME` for this plugin only. |
+| `CLAUDE_CONFIG_DIR` | The directory of the user `settings.json`, of the plugins root and of the `.ste-active` flag. |
+| `CLAUDE_CODE_PLUGIN_CACHE_DIR` | The plugins root, which holds `installed_plugins.json`. |
+| `CLAUDE_PLUGIN_ROOT` | The plugin directory, from which the hooks read the ruleset. Claude Code sets it. |
+| `HOME` (`APPDATA` on Windows) | The fallback for the first three. |
+
+A value counts only when it is an absolute path. The plugin ignores a relative or empty
+value, as if the variable were not set: Node resolves a relative path against the working
+directory, and the working directory of a hook is the project. For `XDG_CONFIG_HOME` this
+is also the rule of the XDG base directory specification. So the plugin reads no file
+inside a repository checkout unless one of these variables holds an absolute path into
+that checkout. Whoever sets these variables for the hook process chooses the files. The
+plugin cannot tell who set them.
+
+**A file that version 0.2.0 can have left behind.** Version 0.2.0 of this plugin wrote
+caveman's `config.json` also on a machine without caveman, when a prompt matched a caveman
+pattern. This version does not create, change or remove that file while it does not track
+caveman. To check, look for `${XDG_CONFIG_HOME:-~/.config}/caveman/config.json`. If you do
+not use caveman, you can delete the file. If you install caveman later and keep the file,
+caveman starts in the `defaultMode` that the file holds.
+
+**Updating from 0.2.0.** Run `/ste status` once. If you use caveman and the reply says
+`caveman detected: no`, run `/ste caveman on`: without it this version reports caveman as
+off and does not record caveman's mode changes, also where 0.2.0 did. One such case is a
+hand-written hook entry with a path that is not absolute. More differs. `/ste caveman …`
+was a status report in 0.2.0 and is now a command. And a relative `XDG_CONFIG_HOME`,
+`STE_CONFIG_DIR` or `CLAUDE_CONFIG_DIR` is now ignored, so the plugin uses the default
+directories. A `state.json`, a status flag or a caveman `config.json` that 0.2.0 wrote
+inside a project stays where it is.
+
 The status flag has the same shape as caveman's `.caveman-active`, so a status line reads
 both the same way. It is derived from `state.json` and nothing reads it back. Every state
-write updates it, and the `SessionStart` hook updates it too, so the badge is correct also
-before the first `/ste:ste` command. "Off" removes the file. It does not empty it, so a
+write that succeeds tries to update it, and the `SessionStart` hook does too, so the badge
+is correct also before the first `/ste:ste` command. The update can fail: see "A flag
+failure costs only the badge" below. "Off" removes the file. It does not empty it, so a
 reader that finds no file shows nothing. The write refuses a symlink at the flag path and
 goes through the same temp file and `rename` at `0600` as the other writes. The removal
 unlinks a regular file or a symlink, never its target, and leaves a directory alone. A flag
@@ -182,8 +315,10 @@ context.
 - `lstat` first; a symlink or a non-regular file is refused outright.
 - A size cap before the read (4 KiB for `state.json`, 64 KiB for caveman's config).
 - A value whitelist. `caveman` must be one of caveman's own `VALID_MODES`; `ste` must be a
-  boolean. A bad value falls back per field, so one bad field does not discard the other.
-- Writes go through a temp file opened `O_EXCL|O_NOFOLLOW` at `0600`, then `rename`.
+  boolean; `cavemanTracking` must be `auto`, `on` or `off`. A bad value falls back per
+  field, so one bad field does not discard the other.
+- Writes go through a temp file opened `O_EXCL|O_NOFOLLOW` at `0600`, then `rename`. A
+  write that fails removes its temp file.
 - A parent directory that is itself a symlink is resolved and its ownership checked, so a
   legitimately symlinked `~/.config` still works while an attacker-planted one does not.
 - **Two levels, not one.** caveman's `safeWriteFlag` checks only the immediate parent of the
@@ -192,6 +327,15 @@ context.
   the same attack with one more step. The parent is validated **before** the leaf directory
   is created, so a refusal never leaves an empty directory behind in a foreign-owned tree. A
   test builds exactly that case against a root-owned temp directory.
+
+The two records of Claude Code are read in a different way. `readClaudeRecord` checks
+that the path leads to a regular file before it opens anything, because an open has an
+effect on the other end of a FIFO or a device. It then opens the file once, without
+blocking, and checks the open file again. It reads at most 1 MiB and
+one byte more, and that extra byte means "over the cap": the size that a file reports is
+not trusted. It follows a symlink, because a `settings.json` that is a link into a dotfiles
+repository is common, and the target must be a regular file. Nothing from those files goes
+into model context: the plugin keeps one yes-or-no answer.
 
 ## The two linters, and why they are not here
 
@@ -263,9 +407,10 @@ plugins/ste/
 ├── .claude-plugin/plugin.json
 ├── hooks/
 │   ├── hooks.json               SessionStart + UserPromptSubmit
-│   ├── ste-config.js            state.json, caveman config.json, status flag, hardened
+│   ├── ste-config.js            state.json, caveman config.json, status flag, hardened;
+│   │                            the check for caveman and the tracking switch
 │   ├── ste-activate.js          SessionStart: ruleset + the bridge block
-│   └── ste-mode-tracker.js      UserPromptSubmit: /ste, caveman mirroring
+│   └── ste-mode-tracker.js      UserPromptSubmit: /ste, /ste caveman, caveman mirroring
 ├── skills/
 │   ├── ste/SKILL.md             makes /ste resolve as a command
 │   └── simple-english/          VENDORED (MIT), one frontmatter patch
@@ -282,11 +427,12 @@ plugins/ste/
 cd plugins/ste && node --test
 ```
 
-66 tests, no dependencies, no network. Every test runs against a throwaway
-`XDG_CONFIG_HOME` and `CLAUDE_CONFIG_DIR` under the OS temp directory and asserts that
-the resolved paths are inside it, so no test can touch a real `~/.config/ste`,
-`~/.config/caveman` or `~/.claude/.ste-active`. Each sandbox
-is removed when the test process exits, so a run leaves no `ste-test-*` directories behind.
+142 tests, no dependencies, no network. Every test runs against a throwaway
+`XDG_CONFIG_HOME` and `CLAUDE_CONFIG_DIR` under the OS temp directory and asserts that the
+resolved paths are inside it, so no test can touch a real `~/.config/ste`,
+`~/.config/caveman` or `~/.claude/.ste-active`, and no test reads the real records of
+installed plugins. Each sandbox is removed when the test process exits, so a run leaves no
+`ste-test-*` directories behind.
 
 ## Verified behavior
 
@@ -333,7 +479,7 @@ combination.
 
 **`timeout` and `statusMessage` are documented hook fields.** [hooks.md] documents `timeout`
 in seconds (default 600 for a `command` hook) and `statusMessage` as a custom spinner
-message. Each hook is one Node process doing at most two small file reads.
+message. Each hook is one Node process that reads a few small files and starts nothing else.
 The `UserPromptSubmit` hook sets `timeout: 5`. The `SessionStart` hook sets `timeout: 15`,
 because on a resume Claude Code starts several SessionStart hooks at once, and a cold
 Node start then took over 6 seconds, which killed the hook at 5.
@@ -344,15 +490,50 @@ Node start then took over 6 seconds, which killed the hook at 5.
 caveman's list at that commit. A newer caveman that adds a mode needs a matching change
 here and in that test.
 
-**Test suite.** `node --test` from `plugins/ste/`, about two seconds. Covers the state
+**Where Claude Code records a plugin.** The check for caveman rests on these statements
+of the Claude Code documentation:
+
+- [plugins-loading]: `installed_plugins.json` under the plugins root "records each install
+  with its `scope`, `installPath`, and `version`", and the plugins root is
+  `~/.claude/plugins` unless `CLAUDE_CODE_PLUGIN_CACHE_DIR` is set.
+- [plugins-loading]: "Plugins load at session start from `installed_plugins.json` and the
+  cache without using the network". So an install path that is not on disk does not count.
+- [plugins-install], for the user scope: "the plugin is enabled for you in every project on
+  this machine. The entry goes in `enabledPlugins` in `~/.claude/settings.json`."
+- [settings-reference]: `enabledPlugins` maps `plugin-name@marketplace-name` to a Boolean,
+  and "A marketplace plugin with no entry at any scope stays off".
+
+The documentation does not give the layout of `installed_plugins.json` beyond those three
+fields. The check expects the layout that Claude Code writes: a `plugins` object that maps
+each id to a list of records. A file of another layout means "not installed".
+
+[plugins-loading] names six sources of `enabledPlugins`. The check reads one, the user
+settings file. It does not read a project's two files, `--add-dir`, `--settings` or managed
+settings. A project's files follow rules that a hook cannot repeat safely (the repository
+root, the main checkout of a worktree, workspace trust), and a checkout controls their
+content. The same page says that a plugin synced from a claude.ai account has "no install
+record", and that a plugin can load "without an install" from a seed directory or from a
+relative path in a marketplace added from a local path. The check sees none of these; the
+switch is for them. caveman's plugin name (`caveman`) and the hook entries of its standalone
+install were read from caveman at `ef6050c5e184` (`.claude-plugin/plugin.json`,
+`hooks/install.sh`, `hooks/install.ps1`).
+
+**Test suite.** `node --test` from `plugins/ste/`, a few seconds. Covers the state
 hardening (symlink refusal on read and on write, a symlinked parent directory accepted when
 this user owns it and refused when another user does, size cap, per-field fallback,
 malformed JSON, a directory in place of the file), the four state combinations for
 `SessionStart`, every `/ste` and `/caveman` prompt form including case, spacing and
 junk-tail variants, `/caveman-stats` leaving the mode alone, the persistence threshold
 (which phrasings write caveman's `defaultMode` and which are session-only, asserted
-byte-for-byte on both files), the `ste: false` gate, the "default is off" hint, the caveman
-config merge, and end-to-end runs of the real hook processes.
+byte-for-byte on both files), the `ste: false` gate, the check for an installed and enabled
+caveman (the install record and its scope, `enabledPlugins` in the user settings, the
+standalone hooks and their files on disk, the bounded read, unreadable records, project
+files that must change nothing, relative environment values with the working directory in
+a project that holds look-alike files), the `/ste caveman` switch with every form that
+must not change it, the reply and the status flag when the state file cannot be written,
+the temp file of a failed write, the gate in front of
+the caveman half, the "default is off" hint, the caveman config merge, and
+end-to-end runs of the real hook processes.
 
 **`node --test <directory>` does not work on Node 24.** Passing a directory path
 (`node --test plugins/ste/tests/`) makes Node try to load the directory as a module and
@@ -394,6 +575,41 @@ sandbox directory.
   hand-editing caveman's config, is not observed, so `/ste status` can report `caveman: off`
   while caveman is in fact compressing. Running any `/caveman <mode>` command resynchronises
   the two.
+- **The automatic check sees two kinds of caveman.** It sees a caveman that is installed at
+  user scope and enabled in the user settings file, and one that is registered as
+  standalone hooks in that file. It does not see a caveman that is:
+  - installed at project or local scope, or enabled only in a project's
+    `.claude/settings.json` or `.claude/settings.local.json`;
+  - enabled by managed settings, or by a settings file given with `--settings` or
+    `--add-dir`;
+  - loaded with `--plugin-dir`, from a skills directory or from a seed directory, or listed
+    by a relative path in a marketplace that was added from a local path;
+  - synced from a claude.ai account;
+  - registered as a hook whose command is not `node` and the path of the file, for example
+    with another runtime, with a flag after the path, inside a longer command, or with a
+    path that holds an escaped quote;
+  - registered as a hook whose path is not absolute, for example a hand-written entry
+    with a path that starts with `~/`, `$HOME/` or `${HOME}/`. The installer at the
+    pinned commit writes absolute paths.
+
+  In each of those cases the bridge reports caveman as off and does not track it, while
+  caveman can in fact be compressing. The same happens when a later Claude Code writes
+  `installed_plugins.json` in another layout. The remedy is `/ste caveman on`.
+- **The automatic check does not see that caveman is off in one project.** A project's
+  settings file, a local settings file or managed settings can set a user-scope caveman to
+  `false`. The bridge then tracks a caveman that is not loaded there: a prompt that matches
+  a caveman pattern can store a mode, and the bridge names that mode. The remedy is
+  `/ste caveman off`.
+- **The automatic check can see a caveman that does not run.** It says "yes" while the
+  user settings set `disableAllHooks`, and for an install directory or a hook file that is
+  on disk but is empty or broken. The remedy is `/ste caveman off`.
+- **`/ste on` and `/ste off` reply "saved" also when they write nothing.** For a value
+  that is already set, these two commands try no write and give the same confirmation, as
+  in 0.2.0. So when `state.json` cannot be read and the default applies, `/ste on` says
+  "saved" while no file holds the value.
+- **The switch is one value for the user.** It is not kept for each project. With
+  `/ste caveman on` on a machine where caveman runs in one project only, the bridge also
+  tracks caveman in the other projects.
 - **caveman's own per-turn reinforcement still fires.** With both plugins on, a turn carries
   caveman's line and this plugin's line. That is two short strings, deliberately: caveman
   cannot state the precedence rule, and this plugin should not restate caveman's rules.
@@ -454,7 +670,13 @@ from `JuliusBrussee/caveman` under MIT (Copyright (c) 2026 Julius Brussee): the 
 ## References
 
 - [hooks.md]: https://code.claude.com/docs/en/hooks
+- [plugins-loading]: https://code.claude.com/docs/en/plugins/loading
+- [plugins-install]: https://code.claude.com/docs/en/plugins/install
+- [settings-reference]: https://code.claude.com/docs/en/settings-reference
 - Upstream ruleset: https://github.com/AminBlg/SimpleEnglish
 - ASD-STE100: https://asd-ste100.org
 
 [hooks.md]: https://code.claude.com/docs/en/hooks
+[plugins-loading]: https://code.claude.com/docs/en/plugins/loading
+[plugins-install]: https://code.claude.com/docs/en/plugins/install
+[settings-reference]: https://code.claude.com/docs/en/settings-reference

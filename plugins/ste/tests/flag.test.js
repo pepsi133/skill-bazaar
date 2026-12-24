@@ -51,6 +51,43 @@ test('writeState writes the flag on true and removes it on false', () => {
   assert.equal(config.syncStatusFlag(false), true);
 });
 
+test('a failed state write leaves the flag as it was, in both directions', (t) => {
+  if (typeof process.getuid !== 'function' || process.getuid() === 0) {
+    t.skip('needs a directory that this user cannot write');
+    return;
+  }
+  const lock = (statePath) => {
+    fs.chmodSync(path.dirname(statePath), 0o555);
+    t.after(() => { try { fs.chmodSync(path.dirname(statePath), 0o755); } catch (e) { /* removed */ } });
+  };
+  const reply = (out) => JSON.parse(out).hookSpecificOutput.additionalContext;
+
+  // Off, and "/ste on" cannot save: the flag is not created.
+  const off = sandbox();
+  assert.equal(off.config.writeState({ ste: false, caveman: 'off' }), true);
+  assert.equal(fs.existsSync(off.flagPath), false);
+  lock(off.statePath);
+  assert.equal(off.config.writeState({ ste: true, caveman: 'off' }), false);
+  assert.equal(fs.existsSync(off.flagPath), false, 'writeState must not create the flag');
+  assert.match(reply(tracker('/ste on', off.root)), /"\/ste on" did not take effect\. The bridge is still off\./);
+  assert.equal(fs.existsSync(off.flagPath), false, '/ste on must not create the flag');
+  assert.equal(off.config.readState().ste, false);
+
+  // On, and "/ste off" cannot save: the flag stays.
+  const on = sandbox();
+  assert.equal(on.config.writeState({ ste: true, caveman: 'off' }), true);
+  assert.equal(fs.readFileSync(on.flagPath, 'utf8'), 'on');
+  lock(on.statePath);
+  assert.equal(on.config.writeState({ ste: false, caveman: 'off' }), false);
+  assert.equal(fs.readFileSync(on.flagPath, 'utf8'), 'on', 'writeState must not remove the flag');
+  assert.match(reply(tracker('/ste off', on.root)), /"\/ste off" did not take effect\. The bridge is still on\./);
+  assert.equal(fs.readFileSync(on.flagPath, 'utf8'), 'on', '/ste off must not remove the flag');
+  assert.equal(on.config.readState().ste, true);
+  // The switch command does not touch the flag either.
+  assert.match(reply(tracker('/ste caveman on', on.root)), /did not take effect/);
+  assert.equal(fs.readFileSync(on.flagPath, 'utf8'), 'on');
+});
+
 test('a symlink at the flag path is never written through', () => {
   const { config, flagPath, root } = sandbox();
   const victim = path.join(root, 'victim.txt');
