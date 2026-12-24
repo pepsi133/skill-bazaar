@@ -5,11 +5,12 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import time
 import unittest
 from unittest import mock
 
-from lgtest import CLI_PATH, NOW, TempHome, cache, config, gate, state
+from lgtest import CLI_PATH, GATE_PATH, NOW, TempHome, cache, config, gate, state
 
 FIVE = "five_hour"
 SEVEN = "seven_day"
@@ -354,6 +355,24 @@ class TestDenyReason(unittest.TestCase):
         # "Paused until [Day ]HH:MM ZZZ (1h35m)."
         self.assertRegex(reason, r"Paused until (?:\w{3} )?\d\d:\d\d \S+ \(1h35m\)\.")
 
+    def test_reason_ties_a_confirmation_to_the_current_pause(self):
+        """A paused model always sees the deny text, and not always the skill.
+        A yes that the user gave for an earlier pause must not carry over."""
+        for cached, st in (
+            (cache(five_hour=(99, NOW + 5700)), state()),
+            (cache(seven_day=(99, NOW + 5 * 86400)), state()),
+            (None, state(paused=True, since=1, until=NOW + 600, window=FIVE, manual=True,
+                         notified=True)),
+        ):
+            _, _, reason, _ = gate.decide(cached, st, config(), NOW)
+            self.assertIn("explicitly confirmed that scope in this session", reason)
+            self.assertIn(
+                "A confirmation covers the current pause only; a yes given for an earlier "
+                "pause does not count.",
+                reason,
+            )
+        self.assertLess(len(gate.OVERRIDE_RULE), 700, "the deny text stays short")
+
 
 class TestReasonIsNotAnInjectionChannel(unittest.TestCase):
     """permissionDecisionReason goes straight into the model's context, and the
@@ -649,6 +668,182 @@ class TestGateProcess(TempHome):
         self.assertIn("gate_error_fail_open", log)
         self.assertIn("symlink", log)
 
+    def test_a_state_file_with_an_unusable_time_fails_open_once_and_is_logged(self):
+        """NaN, infinity or a time the clock refuses as the `until` of a
+        stored pause. The pause counts as one with no `until`: it expires, the
+        call goes through, and the cache decides from there. `status` prints
+        all of its lines."""
+        for label, times in (
+            ("until 1e300", '"since": 1, "until": 1e300'),
+            ("until infinite", '"since": 1, "until": Infinity'),
+            ("until NaN", '"since": 1, "until": NaN'),
+            ("until past the int range", '"since": 1, "until": 1' + "0" * 400),
+            ("both NaN", '"since": NaN, "until": NaN'),
+            ("until -infinite, since NaN", '"since": NaN, "until": -Infinity'),
+        ):
+            if os.path.exists(self.p("log.jsonl")):
+                os.unlink(self.p("log.jsonl"))
+            damaged = '{"paused": true, "window": "five_hour", %s}' % times
+            self.write("state.json", None, raw=damaged)
+            self.hot_cache()
+            rc, out, err = self.run_cli("status")
+            self.assertEqual(rc, 0, label)
+            self.assertEqual(err, "", "%s cut status short" % label)
+            self.assertIn("| running", out.splitlines()[0], label)
+            self.assertIn("state: state.json holds an unusable time", out, label)
+            self.assertIn("state dir:", out, label)
+            self.assertEqual(self.read("state.json"), damaged, "status does not rewrite it")
+            call = {"tool_name": "Read", "tool_input": {}}
+            self.assertIsNone(self.decision(call), "%s: the damaged file blocks nothing" % label)
+            events = [json.loads(line)["event"] for line in self.read("log.jsonl").splitlines()]
+            self.assertEqual(events.count("state_bad_value"), 1, (label, events))
+            self.assertNotIn("gate_error_fail_open", events, label)
+            self.assertFalse(json.loads(self.read("state.json"))["paused"], "cleared: %s" % label)
+            # From here the cache decides, and it says 99%.
+            self.assertIsNotNone(self.decision(call), label)
+            self.assertTrue(json.loads(self.read("state.json"))["paused"])
+
+    def test_a_pause_with_only_an_unusable_start_time_holds_until_its_end(self):
+        """`since` is NaN, infinite or a time the clock refuses, and `until` is
+        fine. The pause holds until `until`. No capture ends it early, because
+        none can be shown to be newer than the pause, and no override can be
+        tied to it."""
+        call = {"tool_name": "Read", "tool_input": {}}
+        until = time.time() + 600
+        for since in ("NaN", "Infinity", "-Infinity", "1e18", "1e300", "1" + "0" * 400):
+            for pct in (10.0, 99.0, None):
+                label = "since %s, capture %s" % (since[:12], pct)
+                for name in ("log.jsonl", "rate_limits.json"):
+                    if os.path.exists(self.p(name)):
+                        os.unlink(self.p(name))
+                damaged = (
+                    '{"paused": true, "window": "five_hour", "notified": true, '
+                    '"since": %s, "until": %f}' % (since, until)
+                )
+                self.write("state.json", None, raw=damaged)
+                if pct is not None:
+                    self.hot_cache(pct)
+                for _ in range(2):
+                    self.assertIsNotNone(self.decision(call), label)
+                self.assertEqual(self.read("state.json"), damaged, "left alone: %s" % label)
+                events = [json.loads(ln)["event"] for ln in self.read("log.jsonl").splitlines()]
+                self.assertEqual(events, ["state_bad_value"], label)
+        rc, out, err = self.run_cli("status")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertIn("PAUSED (auto) until", out.splitlines()[0])
+        self.assertIn("state: state.json holds an unusable start time (since).", out)
+        self.assertIn("The pause holds until its end time", out)
+        self.assertIn("state dir:", out)
+        for args, env in ((("off",), None), (("off", "--session"), {"CLAUDE_CODE_SESSION_ID": SID_A})):
+            rc, out, err = self.run_cli(*args, env=env)
+            self.assertEqual(rc, 1, args)
+            self.assertIn("refused: state.json records a pause with an unusable start time", err)
+            self.assertIn("(`since`)", err)
+            self.assertFalse(os.path.exists(self.p("override")))
+            self.assertFalse(os.path.exists(self.p("sessions")))
+        # The user's way out works, and the cache decides again after it.
+        rc, out, err = self.run_cli("resume")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(json.loads(self.read("state.json"))["paused"])
+
+    def test_the_decision_never_calls_a_capture_fresh_for_an_unknown_start(self):
+        low = cache(five_hour=(5, NOW + 600))
+        held = state(paused=True, since=gate.INF, until=NOW + 600, window=FIVE)
+        allow, new, reason, note = gate.decide(low, held, config(), NOW)
+        self.assertEqual((allow, note), (False, "still_paused"))
+        allow, new, reason, note = gate.decide(low, held, config(), NOW + 600)
+        self.assertEqual((allow, note), (True, "unpaused_time"), "it ends at its until")
+        # A manual pause flips `notified` and saves the state: what is saved
+        # reads back as the same damaged pause, with no second log line.
+        self.write(
+            "state.json", None,
+            raw='{"paused": true, "window": "seven_day", "manual": true, "since": NaN, '
+            '"until": %f}' % (time.time() + 600),
+        )
+        for _ in range(3):
+            self.assertIsNotNone(self.decision({"tool_name": "Read", "tool_input": {}}))
+        saved, damaged = gate.read_state()
+        self.assertEqual((saved["paused"], saved["notified"], damaged), (True, True, ["since"]))
+        self.assertEqual(self.read("log.jsonl").count("state_bad_value"), 1)
+        self.assertNotIn("gate_error_fail_open", self.read("log.jsonl"))
+
+    def test_a_config_value_that_cannot_be_converted_is_a_bad_value_for_every_key(self):
+        """float() raises OverflowError for a JSON integer of 400 digits. That
+        is a bad value like any other, for every key: the default applies,
+        one line is logged, the gate does not fail open on it and `status` is
+        not cut short. The same digits in the environment are text, which
+        float() converts to an infinity without an error: no bad value, and
+        no failure of the gate. Only OVERRIDE_MAX_DAYS has a rule for a
+        number that is not finite."""
+        call = {"tool_name": "Read", "tool_input": {}}
+        huge = "1" + "0" * 400
+
+        def run(key, value, source):
+            """(decision, status output, config_bad_value lines) in a stored pause."""
+            for name in ("log.jsonl", "config.json"):
+                if os.path.exists(self.p(name)):
+                    os.unlink(self.p(name))
+            env = None
+            if source == "file":
+                self.write("config.json", None, raw='{"%s": %s}' % (key, value))
+            else:
+                env = {"LIMIT_GUARD_" + key: value}
+            self.paused_now(until=time.time() + 600)
+            self.hot_cache()
+            decision = self.decision(call, env=env)
+            rc, out, _ = self.run_gate("", args=("--status",), env=env)
+            self.assertEqual(rc, 0, (key, source))
+            log = self.read("log.jsonl") if os.path.exists(self.p("log.jsonl")) else ""
+            lines = [json.loads(ln) for ln in log.splitlines()]
+            self.assertNotIn("gate_error_fail_open", [ln["event"] for ln in lines], (key, source))
+            # The log line carries the type and the reason, never the value.
+            self.assertNotIn(huge[:40], log, (key, source))
+            bad = [(ln["key"], ln["source"], ln["type"], ln["why"])
+                   for ln in lines if ln["event"] == "config_bad_value"]
+            return decision, out, bad
+
+        def complete(out, days):
+            return (
+                "OVERRIDE_MAX_DAYS=%s\n" % days in out
+                and "override (global): off\n" in out
+                and "override (session): none\n" in out
+                and "state dir:" in out
+            )
+
+        defaults = (
+            "config: PAUSE_PCT=95 RESUME_PCT=30 MAX_AUTO_WAIT_S=36000 "
+            "MAX_CACHE_AGE_S=900 WAKE_CAP_S=3600 OVERRIDE_MAX_DAYS=7\n"
+        )
+        for key in gate.DEFAULTS:
+            decision, out, bad = run(key, huge, "file")
+            self.assertIsNotNone(decision, key)
+            self.assertEqual(bad, [(key, "file", "int", "too_large")], key)
+            self.assertIn(defaults, out, key)
+            self.assertTrue(complete(out, 7), (key, out))
+            self.assertNotIn("DISABLED=1", out, key)
+            decision, out, bad = run(key, huge, "env")
+            self.assertEqual(bad, [], key)
+        for value, why, days in (("NaN", "not_positive", 7), ("-Infinity", "not_positive", 7),
+                                 ("Infinity", "", 8)):
+            for source in ("file", "env"):
+                label = (value, source)
+                decision, out, bad = run("OVERRIDE_MAX_DAYS", value, source)
+                self.assertIsNotNone(decision, label)
+                self.assertEqual([b[:2] + b[3:] for b in bad],
+                                 [("OVERRIDE_MAX_DAYS", source, why)] if why else [], label)
+                self.assertTrue(complete(out, days), (label, out))
+        # `off` works with the defaults that such values leave in force.
+        self.write(
+            "config.json", None,
+            raw='{"MAX_CACHE_AGE_S": %s, "OVERRIDE_MAX_DAYS": NaN}' % huge,
+        )
+        rc, out, err = self.run_cli("off")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("override set, scope GLOBAL", out)
+        self.assertIsNone(self.decision(call), "and the override it set applies")
+        rc, out, err = self.run_cli("on")
+        self.assertEqual(rc, 0, err)
+
     def test_override_file_allows_everything(self):
         self.hot_cache()
         self.paused_now()
@@ -899,6 +1094,33 @@ class TestOverrides(TempHome):
             self.decision(self.read_payload(SID_B)), "a file naming another session"
         )
 
+    def test_a_session_file_with_a_number_that_is_not_finite_is_no_override(self):
+        """A NaN compares false with everything: an `until` of NaN passed both
+        expiry checks and never ended."""
+        self.paused_for()
+        os.makedirs(self.p("sessions"), mode=0o700)
+        now = time.time()
+        path = os.path.join("sessions", SID_A + ".json")
+        for label, fields in (
+            ("until NaN", '"set_at": 1, "until": NaN, "pause_since": 0'),
+            ("until NaN, set now", '"set_at": %d, "until": NaN, "pause_since": 0' % now),
+            ("until infinite", '"set_at": %d, "until": Infinity, "pause_since": 0' % now),
+            ("set_at NaN", '"set_at": NaN, "until": %f, "pause_since": 0' % (now + 600)),
+            ("pause_since NaN", '"set_at": %d, "until": %f, "pause_since": NaN' % (now, now + 600)),
+            ("until a bool", '"set_at": %d, "until": true' % now),
+            ("until text", '"set_at": %d, "until": "%d"' % (now, now + 600)),
+        ):
+            self.write(path, None, raw='{"session_id": "%s", %s}' % (SID_A, fields))
+            self.assertIsNotNone(self.decision(self.read_payload(SID_A)), label)
+            rc, out, err = self.run_cli("status", env={"CLAUDE_CODE_SESSION_ID": SID_A})
+            self.assertEqual(rc, 0)
+            self.assertEqual(err, "", "%s cut status short" % label)
+            self.assertIn("override (session): none", out, label)
+            self.assertIn("this session: %s — no override; the pause applies" % SID_A, out, label)
+            self.assertIn("state dir:", out, label)
+        if os.path.exists(self.p("log.jsonl")):
+            self.assertNotIn("session_override_allow", self.read("log.jsonl"))
+
     def test_an_override_does_not_carry_into_a_new_pause(self):
         """Override, then the pause ends early and a new one starts before the
         old reset time: the old yes must not cover the new pause."""
@@ -985,7 +1207,9 @@ class TestOverrides(TempHome):
         self.assertNotIn("— this session", out)
         self.run_cli("off")
         rc, out, _ = self.run_cli("status")
-        self.assertIn("override (global): ACTIVE — every session on this machine", out)
+        self.assertRegex(
+            out, r"override \(global\): ACTIVE until \S.* — every session on this machine"
+        )
         self.assertNotIn("this session:", out, "no session id, no per-session verdict")
 
     def test_status_prunes_long_expired_overrides_only(self):
@@ -1051,6 +1275,1156 @@ class TestOverrides(TempHome):
             self.assertNotIn(SID_A, reason, "nothing from the payload is echoed")
 
 
+DAY = 86400.0
+
+
+class TestGlobalOverrideEnds(TempHome):
+    """`limit-guard off` ends by itself: with the pause it was taken in, where
+    a session override taken with no pause ends, and at the cap in every case.
+    Through the real CLI and gate, and in-process where the clock must move."""
+
+    read_payload = TestOverrides.read_payload
+    paused_for = TestOverrides.paused_for
+
+    def stored(self):
+        return json.loads(self.read("override"))
+
+    def plant(self, obj=None, raw=None, mtime=None):
+        self.write("override", obj, raw=raw)
+        if mtime is not None:
+            os.utime(self.p("override"), (mtime, mtime))
+
+    def denied(self, sid=SID_A, env=None):
+        return self.decision(self.read_payload(sid), env=env) is not None
+
+    def applies(self, now, st=None, **cfg):
+        """The gate's own two calls, at a time of the test's choosing."""
+        cfg = config(**cfg)
+        entry = gate.read_global_override(cfg, now)
+        return gate.global_override_applies(entry, st or state(), cfg, now)
+
+    def events(self):
+        if not os.path.exists(self.p("log.jsonl")):
+            return []
+        return [json.loads(line)["event"] for line in self.read("log.jsonl").splitlines()]
+
+    # --- taken during a pause ------------------------------------------------
+
+    def test_taken_in_a_pause_it_is_bound_to_that_pause(self):
+        until = self.paused_for(600)
+        rc, out, err = self.run_cli("off")
+        self.assertEqual(rc, 0, err)
+        stored = self.stored()
+        self.assertEqual(sorted(stored), ["pause_since", "set_at", "until"])
+        self.assertAlmostEqual(stored["until"], until, delta=1)
+        self.assertEqual(stored["pause_since"], 1, "the `since` of the pause it was taken in")
+        self.assertAlmostEqual(stored["set_at"], time.time(), delta=30)
+        self.assertEqual(stat.S_IMODE(os.stat(self.p("override")).st_mode), 0o600)
+        for sid in (SID_A, SID_B, ""):
+            self.assertFalse(self.denied(sid), sid)
+
+    def test_taken_in_a_pause_it_ends_at_that_pauses_reset(self):
+        until = self.paused_for(600)
+        self.run_cli("off")
+        paused = gate.load_state()
+        self.assertTrue(self.applies(time.time(), paused))
+        self.assertTrue(self.applies(until - 1, paused))
+        self.assertFalse(self.applies(until, paused), "at the reset")
+        self.assertFalse(self.applies(until + 3600, paused))
+        self.assertFalse(self.applies(until + 1, state()), "after the reset nothing is paused")
+        later = state(paused=True, since=until + 1, until=until + 600, window=FIVE)
+        self.assertFalse(self.applies(until + 2, later), "and the next pause is not covered")
+
+    def test_the_gate_pauses_again_once_the_reset_has_passed(self):
+        """Real clock: a short pause, an override taken in it, then the reset."""
+        until = time.time() + 4
+        self.paused_now(until=until)
+        self.hot_cache()
+        rc, out, err = self.run_cli("off")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.stored()["pause_since"], 1, "`off` ran inside the pause")
+        self.assertFalse(self.denied())
+        time.sleep(max(0.0, until - time.time()) + 0.3)
+        self.assertFalse(self.denied(), "the old pause ends at its reset")
+        self.assertTrue(self.denied(), "the usage is still high: a new pause, not covered")
+        self.assertTrue(self.denied(SID_B))
+        self.assertTrue(os.path.exists(self.p("override")), "the gate does not delete it")
+
+    def test_it_ends_when_the_pause_ends_early(self):
+        self.paused_for(3000)
+        self.run_cli("off")
+        self.assertFalse(self.denied())
+        self.run_cli("resume")
+        self.hot_cache()
+        self.assertTrue(self.denied(), "a later pause needs a new `limit-guard off`")
+        self.assertTrue(json.loads(self.read("state.json"))["paused"])
+        self.assertTrue(self.denied(SID_B))
+        before = self.read("override")
+        rc, out, _ = self.run_cli("status", env={"CLAUDE_CODE_SESSION_ID": SID_A})
+        self.assertEqual(rc, 0)
+        self.assertIn(
+            "override (global): off — the override file ended with its pause and is "
+            "ignored. `limit-guard on` removes it.",
+            out,
+        )
+        self.assertNotIn("has expired", out, "its end time is still ahead")
+        self.assertIn("this session: %s — no override; the pause applies" % SID_A, out)
+        self.assertEqual(self.read("override"), before, "status leaves the file alone")
+        self.run_cli("off")
+        self.assertFalse(self.denied(), "a new `off` covers the new pause")
+
+    def test_a_later_pause_is_not_covered(self):
+        self.paused_for(3000)
+        self.run_cli("off")
+        self.assertFalse(self.denied())
+        # Another pause, begun before the old reset time.
+        self.paused_now(since=time.time(), until=time.time() + 3000)
+        self.assertTrue(self.denied())
+        self.assertTrue(self.denied(""))
+
+    # --- taken with no pause -------------------------------------------------
+
+    def test_taken_with_no_pause_it_ends_where_a_session_override_would(self):
+        resets = time.time() + 1234
+        self.write(
+            "rate_limits.json",
+            {"captured_at": int(time.time()),
+             "rate_limits": {"five_hour": {"used_percentage": 50, "resets_at": resets}}},
+        )
+        rc, out, err = self.run_cli("off")
+        self.assertEqual(rc, 0, err)
+        stored = self.stored()
+        self.assertAlmostEqual(stored["until"], resets, delta=1)
+        self.assertEqual(stored["pause_since"], 0)
+        self.assertIn("No pause is active, so it ends at the 5-hour reset", out)
+        cfg = config()
+        self.assertAlmostEqual(
+            stored["until"],
+            gate.session_override_until(gate.load_cache(), state(), cfg, time.time()),
+            delta=5,
+            msg="one rule for both scopes",
+        )
+        self.hot_cache()
+        self.assertFalse(self.denied(), "taken before a pause, it covers it")
+        self.assertFalse(self.applies(resets + 1, state()), "but not past its end")
+        paused = state(paused=True, since=resets - 60, until=resets + 9000, window=SEVEN)
+        self.assertTrue(self.applies(resets - 1, paused))
+        self.assertFalse(self.applies(resets + 1, paused), "it does not outlive its end")
+
+    def test_taken_with_no_pause_and_no_capture_it_lasts_five_hours(self):
+        before = time.time()
+        rc, out, err = self.run_cli("off")
+        self.assertEqual(rc, 0, err)
+        stored = self.stored()
+        self.assertAlmostEqual(stored["until"], before + gate.SESSION_DEFAULT_S, delta=30)
+        self.assertRegex(out, r"until \S.* \(4h59m\)|until \S.* \(5h\)")
+        self.assertFalse(self.applies(stored["until"] + 1, state()))
+
+    # --- the cap ---------------------------------------------------------------
+
+    def test_the_cap_is_seven_days_after_set_at(self):
+        self.paused_for(600)  # the pause has since=1; the overrides below are tied to it
+        now = time.time()
+        self.plant({"set_at": int(now - 6 * DAY), "until": now + 600, "pause_since": 1})
+        self.assertFalse(self.denied(), "inside the cap")
+        self.plant({"set_at": int(now - 7 * DAY - 60), "until": now + 600, "pause_since": 1})
+        self.assertTrue(self.denied(), "past the cap, whatever `until` says")
+        # In-process, with the clock moved: an override that is valid today
+        # stops at set_at + 7 days and not a second later.
+        paused = state(paused=True, since=1, until=now + 30 * DAY, window=SEVEN)
+        self.plant({"set_at": int(now), "until": now + 7.5 * DAY, "pause_since": 1})
+        self.assertTrue(self.applies(now + 7 * DAY - 60, paused))
+        self.assertFalse(self.applies(int(now) + 7 * DAY, paused))
+        self.assertFalse(self.applies(now + 30 * DAY, paused))
+
+    def test_the_cap_is_configurable_and_clamped(self):
+        self.assertEqual(gate.DEFAULTS["OVERRIDE_MAX_DAYS"], 7.0)
+        self.assertEqual(gate.override_cap_s(config()), 7 * DAY)
+        self.assertEqual(gate.override_cap_s(config(OVERRIDE_MAX_DAYS=1)), DAY)
+        self.assertEqual(gate.override_cap_s(config(OVERRIDE_MAX_DAYS=0.5)), DAY / 2)
+        for above in (8.01, 30, 1e9, float("inf")):
+            self.assertEqual(gate.override_cap_s(config(OVERRIDE_MAX_DAYS=above)), 8 * DAY, above)
+        for bad in (0, -3, float("nan"), float("-inf"), None, "7", True):
+            self.assertEqual(gate.override_cap_s(config(OVERRIDE_MAX_DAYS=bad)), 7 * DAY, bad)
+        # The seven-day horizon bounds it too, even when someone raises both.
+        self.assertEqual(
+            gate.override_cap_s(config(OVERRIDE_MAX_DAYS=30, MAX_SEVEN_DAY_HORIZON_S=1e12)),
+            8 * DAY,
+        )
+        self.assertEqual(
+            gate.override_cap_s(config(MAX_SEVEN_DAY_HORIZON_S=3600.0)), 3600.0
+        )
+
+    def test_the_cap_is_set_like_the_other_keys(self):
+        self.paused_for(600)
+        now = time.time()
+        self.plant({"set_at": int(now - 2 * DAY)})
+        self.assertFalse(self.denied())
+        self.assertTrue(self.denied(env={"LIMIT_GUARD_OVERRIDE_MAX_DAYS": "1"}), "environment")
+        self.write("config.json", {"OVERRIDE_MAX_DAYS": 1})
+        self.assertTrue(self.denied(), "config.json")
+        rc, out, _ = self.run_cli("status")
+        self.assertIn("OVERRIDE_MAX_DAYS=1", out)
+        os.unlink(self.p("config.json"))
+        # A value above eight days is clamped to eight, not honoured.
+        big = {"LIMIT_GUARD_OVERRIDE_MAX_DAYS": "3650"}
+        self.plant({"set_at": int(now - 7.5 * DAY)})
+        self.assertTrue(self.denied(), "default cap: 7 days")
+        self.assertFalse(self.denied(env=big), "clamped cap: 8 days")
+        self.plant({"set_at": int(now - 8 * DAY - 60)})
+        self.assertTrue(self.denied(env=big), "never past 8 days")
+        rc, out, _ = self.run_cli("status", env=big)
+        self.assertIn("OVERRIDE_MAX_DAYS=8", out)
+
+    def test_off_never_writes_an_end_past_the_cap(self):
+        self.paused_now(until=time.time() + 7.5 * DAY, window=SEVEN, manual=True)
+        rc, out, err = self.run_cli("off")
+        self.assertEqual(rc, 0, err)
+        stored = self.stored()
+        self.assertEqual(stored["until"], stored["set_at"] + 7 * DAY)
+        # The cap cuts this one before the pause ends, and the text says so.
+        self.assertIn("It ends at the cap of 7 days, before the current pause does.", out)
+        self.assertNotIn("It ends with the current pause", out)
+        # The same pause needs a new confirmation too, once the cap ended the override.
+        self.assertIn(
+            "before the current pause does. When it ends, ask the user again. A later "
+            "pause needs a new confirmation from the user.",
+            out,
+        )
+        self.assertFalse(self.denied())
+        rc, out, _ = self.run_cli("status")
+        self.assertIn("It ends at the cap of 7 days, before the current pause does.", out)
+        self.assertNotIn("It ends with the current pause", out)
+        rc, out, err = self.run_cli("off", env={"LIMIT_GUARD_OVERRIDE_MAX_DAYS": "1"})
+        self.assertEqual(rc, 0, err)
+        stored = self.stored()
+        self.assertEqual(stored["until"], stored["set_at"] + DAY)
+        self.assertIn("It ends at the cap of 1 day, before the current pause does.", out)
+        # A cap past the end of the pause: the pause is the end again.
+        rc, out, err = self.run_cli("off", env={"LIMIT_GUARD_OVERRIDE_MAX_DAYS": "3650"})
+        self.assertEqual(rc, 0, err)
+        stored = self.stored()
+        self.assertLess(stored["until"], stored["set_at"] + 8 * DAY)
+        self.assertIn("It ends with the current pause", out)
+        self.assertIn("It never lasts longer than 8 days.", out)
+        self.assertFalse(
+            self.denied(env={"LIMIT_GUARD_OVERRIDE_MAX_DAYS": "3650"}),
+            "what `off` wrote at the clamped cap reads back as valid",
+        )
+
+    # --- a file of an older version ------------------------------------------
+
+    def test_a_file_of_an_older_version_is_valid_up_to_the_cap(self):
+        """The old form is a zero-length file, or an object whose only time
+        field is a finite set_at. Nothing else."""
+        self.paused_for(600)
+        now = time.time()
+        cases = (
+            ("only set_at, one day old", {"obj": {"set_at": int(now - DAY)}}, False),
+            ("only set_at, eight days old", {"obj": {"set_at": int(now - 8 * DAY)}}, True),
+            ("only set_at, just past the cap", {"obj": {"set_at": int(now - 7 * DAY - 60)}}, True),
+            ("set_at and a key that is no time", {"obj": {"set_at": int(now - DAY), "by": "x"}}, False),
+            ("set_at zero", {"obj": {"set_at": 0}}, True),
+            ("zero-length, fresh", {"raw": ""}, False),
+            ("zero-length, six days old", {"raw": "", "mtime": now - 6 * DAY}, False),
+            ("zero-length, eight days old", {"raw": "", "mtime": now - 8 * DAY}, True),
+        )
+        for label, kw, want_denied in cases:
+            self.plant(**kw)
+            self.assertEqual(self.denied(), want_denied, label)
+            self.assertEqual(self.denied(SID_B), want_denied, label)
+
+    def test_content_that_is_neither_form_never_opens_the_gate(self):
+        """Not JSON, not an object, trailing bytes, an unusable set_at, content
+        past the read limit: malformed, whatever the file's age."""
+        self.paused_for(600)
+        now = time.time()
+        expired = json.dumps({"set_at": int(now - 7200), "until": now - 3600, "pause_since": 0})
+        other_pause = json.dumps({"set_at": int(now), "until": now + 600, "pause_since": 2})
+        old_form = json.dumps({"set_at": int(now)})
+        cases = (
+            ("garbage", "not json"),
+            ("a NUL and a brace", "\x00not json{"),
+            ("whitespace only", " \n"),
+            ("a JSON list", "[1]"),
+            ("a JSON string", '"x"'),
+            ("JSON null", "null"),
+            ("an empty object", "{}"),
+            ("set_at is text", '{"set_at": "x"}'),
+            ("set_at is null", '{"set_at": null}'),
+            ("set_at is NaN", '{"set_at": NaN}'),
+            ("set_at is a bool", '{"set_at": true}'),
+            ("set_at is infinite", '{"set_at": 1e999}'),
+            ("set_at is out of range for the clock", '{"set_at": -1e300}'),
+            ("an expired override plus one byte", expired + "x"),
+            ("an override of another pause plus a brace", other_pause + "}"),
+            ("a valid old form after 5000 spaces", " " * 5000 + old_form),
+            ("a valid old form before 5000 spaces", old_form + " " * 5000),
+            ("set_at and pause_since, no until", '{"set_at": %d, "pause_since": 0}' % now),
+            ("set_at and until, no pause_since", '{"set_at": %d, "until": %f}' % (now, now + 600)),
+        )
+        for label, raw in cases:
+            self.plant(raw=raw)
+            self.assertTrue(self.denied(), label)
+        with open(self.p("override"), "wb") as fh:
+            fh.write(b'{"set_at": \xff\xfe}')
+        self.assertTrue(self.denied(), "bytes that are not UTF-8")
+        self.assertIn("override_error", self.events())
+        self.assertNotIn("override_allow", self.events())
+        self.plant(raw="not json")
+        rc, out, _ = self.run_cli("status")
+        self.assertEqual(rc, 0)
+        self.assertIn(
+            "override (global): off — the override file is ignored (override is malformed). "
+            "`limit-guard on` removes it.",
+            out,
+        )
+        self.assertNotIn("older version", out)
+        self.assertEqual(self.read("override"), "not json", "status leaves the file alone")
+
+    def test_bytes_after_a_valid_object_make_it_malformed(self):
+        """On files that open the gate without the extra bytes: a parser that
+        stops at the end of the first object would allow every one of these."""
+        self.paused_for(600)
+        now = time.time()
+        old_form = json.dumps({"set_at": int(now)})
+        bound = json.dumps({"set_at": int(now), "until": now + 600, "pause_since": 1})
+        unbound = json.dumps({"set_at": int(now), "until": now + 600, "pause_since": 0})
+        for base in (old_form, bound, unbound):
+            self.plant(raw=base)
+            self.assertFalse(self.denied(), "the base itself is valid: %s" % base)
+            for extra in ("x", "}", "{}", ",", "0", "\x00", "\n" + base, " trailing garbage"):
+                self.plant(raw=base + extra)
+                self.assertTrue(self.denied(), "%s + %r" % (base, extra))
+                with self.assertRaises(gate.GuardError):
+                    gate.read_global_override(config(), now)
+            # JSON whitespace around the object is not content. `off` itself
+            # ends the file with a newline.
+            for raw in (base + "\n", base + " \t\r\n" * 20, "\n  " + base):
+                self.plant(raw=raw)
+                self.assertFalse(self.denied(), "whitespace only: %r" % raw[-12:])
+
+    def test_a_complete_new_form_with_a_number_that_is_not_finite_is_malformed(self):
+        """All three fields are there and one is NaN or infinite. A NaN
+        compares false with everything: as an `until` it never ends."""
+        self.paused_for(600)
+        now = time.time()
+        good = {"set_at": "%d" % now, "until": "%f" % (now + 600), "pause_since": "0"}
+        self.plant(raw='{"set_at": %(set_at)s, "until": %(until)s, "pause_since": %(pause_since)s}' % good)
+        self.assertFalse(self.denied(), "the base itself is valid")
+        for field, value in (
+            ("until", "NaN"), ("until", "Infinity"), ("until", "-Infinity"), ("until", "1e999"),
+            ("until", '"%f"' % (now + 600)), ("until", "true"), ("until", "null"),
+            ("pause_since", "NaN"), ("pause_since", "Infinity"), ("pause_since", "-1"),
+            ("pause_since", "true"), ("pause_since", "null"),
+            ("set_at", "NaN"), ("set_at", "Infinity"), ("set_at", "1e300"),
+        ):
+            for bound in ("0", "1"):
+                fields = dict(good, pause_since=bound)
+                fields[field] = value
+                raw = '{"set_at": %(set_at)s, "until": %(until)s, "pause_since": %(pause_since)s}' % fields
+                self.plant(raw=raw)
+                self.assertTrue(self.denied(), raw)
+                for when in (now, now + 30 * DAY):
+                    with self.assertRaises(gate.GuardError, msg=raw):
+                        gate.read_global_override(config(), when)
+        self.assertNotIn("override_allow", self.events()[1:])
+
+    def test_a_set_time_in_the_future_is_ignored_until_that_time(self):
+        """Ignored, not expired: the gate writes nothing, so it cannot retire
+        the file. When the clock reaches the set time, the override counts."""
+        self.paused_for(600)
+        now = time.time()
+        self.plant({"set_at": int(now + 3600)})
+        self.assertTrue(self.denied(), "old form")
+        self.plant({"set_at": int(now + 400 * DAY)})
+        self.assertTrue(self.denied(), "far future")
+        self.plant(raw="", mtime=now + 3600)
+        self.assertTrue(self.denied(), "an mtime in the future")
+        ahead = {"set_at": int(now + 3600), "until": now + 7200, "pause_since": 0}
+        self.plant(ahead)
+        self.assertTrue(self.denied(), "new form")
+        self.assertIn("override_not_yet_valid", self.events())
+        self.assertNotIn("override_expired", self.events())
+        rc, out, _ = self.run_cli("status")
+        self.assertRegex(
+            out,
+            r"override \(global\): off — the override file is ignored until \S.*: its set "
+            r"time is in the future\. `limit-guard on` removes it\.",
+        )
+        self.assertEqual(json.loads(self.read("override")), ahead, "status leaves the file")
+
+        # The clock moves, in-process. Until five minutes before the set time
+        # the file is ignored; from then on it counts, up to its own end.
+        set_at = ahead["set_at"]
+        self.assertFalse(self.applies(set_at - gate.OVERRIDE_SKEW_S - 1))
+        self.assertTrue(self.applies(set_at - gate.OVERRIDE_SKEW_S + 1))
+        self.assertTrue(self.applies(set_at + 60))
+        self.assertFalse(self.applies(ahead["until"]))
+        # An old-form file dated ahead comes alive too, for the cap.
+        mtime = int(now) + 30 * DAY
+        self.plant(raw="", mtime=mtime)
+        self.assertFalse(self.applies(now + 29 * DAY))
+        self.assertTrue(self.applies(mtime + 60))
+        self.assertTrue(self.applies(mtime + 7 * DAY - 60))
+        self.assertFalse(self.applies(mtime + 7 * DAY))
+
+        # The same through the real gate and the real clock.
+        soon = int(time.time()) + int(gate.OVERRIDE_SKEW_S) + 4
+        self.plant({"set_at": soon, "until": soon + 600, "pause_since": 0})
+        early = self.denied()
+        if time.time() < soon - gate.OVERRIDE_SKEW_S:  # else the machine was too slow to tell
+            self.assertTrue(early, "a few seconds too early")
+        time.sleep(max(0.0, soon - gate.OVERRIDE_SKEW_S - time.time()) + 0.3)
+        self.assertFalse(self.denied(), "the time has arrived")
+
+        self.plant({"set_at": int(time.time() + 30)})
+        self.assertFalse(self.denied(), "inside the clock-skew tolerance")
+        # The tolerance does not stretch the cap: it counts from now, not from
+        # the later set time.
+        cfg = config()
+        now = time.time()
+        self.plant({"set_at": int(now + 200)})
+        entry = gate.read_global_override(cfg, now)
+        self.assertLessEqual(entry["until"], now + 7 * DAY)
+
+    # --- hardening -----------------------------------------------------------
+
+    def test_a_planted_override_never_turns_into_an_allow(self):
+        """The gate fails open on its own errors, but not here: a symlinked,
+        non-regular, unreadable or malformed override file is no override."""
+        self.paused_for()
+        now = time.time()
+        target = self.p("override")
+        good = json.dumps({"set_at": int(now), "until": now + 600, "pause_since": 0})
+        decoy = os.path.join(self.tmp, "decoy")
+        with open(decoy, "w") as fh:
+            fh.write(good)
+
+        self.plant(raw=good)
+        self.assertFalse(self.denied(), "the same bytes in a plain file do open the gate")
+        os.unlink(target)
+
+        os.symlink(decoy, target)
+        self.assertTrue(self.denied(), "symlink to a valid override")
+        rc, out, _ = self.run_cli("status")
+        self.assertEqual(rc, 0)
+        self.assertIn(
+            "override (global): off — the override file is ignored (override is a symlink). "
+            "`limit-guard on` refuses this one",
+            out,
+        )
+        self.assertNotIn("`limit-guard on` removes it", out)
+        rc, _, _ = self.run_cli("on")
+        self.assertEqual(rc, 1, "and `on` does refuse it")
+        self.assertTrue(os.path.islink(target), "status and `on` leave a symlink alone")
+        self.assertTrue(os.path.exists(decoy))
+        os.unlink(target)
+
+        os.symlink(os.path.join(self.tmp, "nowhere"), target)
+        self.assertTrue(self.denied(), "dangling symlink")
+        os.unlink(target)
+
+        os.mkfifo(target)
+        self.assertTrue(self.denied(), "FIFO")
+        rc, out, _ = self.run_cli("status")
+        self.assertEqual(rc, 0, "status must not hang on a FIFO or fail")
+        self.assertIn(
+            "the override file is ignored (override is not a regular file). "
+            "`limit-guard on` removes it.",
+            out,
+        )
+        rc, _, err = self.run_cli("on")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(os.path.lexists(target), "and `on` does remove it")
+
+        os.mkdir(target)
+        self.assertTrue(self.denied(), "directory")
+        rc, out, _ = self.run_cli("status")
+        self.assertIn("`limit-guard on` refuses this one", out)
+        rc, _, _ = self.run_cli("on")
+        self.assertEqual(rc, 1, "and `on` cannot remove a directory")
+        os.rmdir(target)
+
+        if os.geteuid() != 0:
+            self.plant(raw=good)
+            os.chmod(target, 0)
+            self.assertTrue(self.denied(), "mode 000")
+            os.chmod(target, 0o600)
+            os.unlink(target)
+
+        for label, forged in (
+            ("until is not a number", {"set_at": int(now), "until": "soon"}),
+            ("until without set_at", {"until": now + 600}),
+            ("until is NaN", {"set_at": int(now), "until": float("nan")}),
+            ("until is far out", {"set_at": int(now), "until": 1e12}),
+            ("until is past eight days", {"set_at": int(now), "until": now + 8 * DAY + 60}),
+            ("set_at is NaN", {"set_at": float("nan"), "until": now + 600}),
+            ("set_at is a bool", {"set_at": True, "until": now + 600}),
+            ("negative pause", {"set_at": int(now), "until": now + 600, "pause_since": -1}),
+            ("pause is not a number", {"set_at": int(now), "until": now + 600, "pause_since": "x"}),
+        ):
+            self.plant(forged)
+            self.assertTrue(self.denied(), label)
+        self.assertIn("override_error", self.events())
+
+    def test_an_expired_override_is_logged_once_and_never_removed(self):
+        self.paused_for()
+        old = {"set_at": int(time.time() - 8 * DAY)}
+        self.plant(old)
+        for _ in range(4):
+            self.assertTrue(self.denied())
+        self.assertEqual(self.events().count("override_expired"), 1)
+        self.assertNotIn("override_allow", self.events())
+        self.assertEqual(json.loads(self.read("override")), old, "the gate never touches it")
+        rc, out, _ = self.run_cli("status", env={"CLAUDE_CODE_SESSION_ID": SID_A})
+        self.assertEqual(rc, 0)
+        self.assertIn(
+            "override (global): off — the override file has expired and is ignored. "
+            "`limit-guard on` removes it.",
+            out,
+        )
+        self.assertIn("this session: %s — no override; the pause applies" % SID_A, out)
+        self.assertEqual(json.loads(self.read("override")), old, "nor does status")
+        self.assertEqual(self.events().count("override_expired"), 1)
+        rc, out, err = self.run_cli("on")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(os.path.exists(self.p("override")), "`on` does what status said")
+        rc, out, _ = self.run_cli("status")
+        self.assertIn("override (global): off\n", out)
+
+    def test_an_ignored_override_is_logged_once_next_to_another_repeating_event(self):
+        """Two events that repeat on every call must not alternate in the log:
+        the consecutive-duplicate rule alone lets both through each time."""
+        bad_window = {
+            "captured_at": int(time.time()),
+            "rate_limits": {"five_hour": {"used_percentage": 99,
+                                          "resets_at": time.time() + 30 * DAY}},
+        }
+        for label, raw, env, event in (
+            ("expired + an implausible window", '{"set_at": 1}', None, "override_expired"),
+            ("expired + a bad config value", '{"set_at": 1}',
+             {"LIMIT_GUARD_PAUSE_PCT": "abc"}, "override_expired"),
+            ("malformed + a bad config value", "{bad",
+             {"LIMIT_GUARD_PAUSE_PCT": "abc"}, "override_error"),
+            ("set in the future + a bad config value", '{"set_at": %d}' % (time.time() + DAY),
+             {"LIMIT_GUARD_PAUSE_PCT": "abc"}, "override_not_yet_valid"),
+        ):
+            if os.path.exists(self.p("log.jsonl")):
+                os.unlink(self.p("log.jsonl"))
+            self.paused_for()
+            if env is None:
+                self.write("rate_limits.json", bad_window)
+            self.plant(raw=raw)
+            for _ in range(6):
+                self.assertTrue(self.denied(env=env), label)
+            events = self.events()
+            self.assertEqual(events.count(event), 1, (label, events))
+            self.assertLessEqual(len(events), 3, (label, events))
+
+    def log(self):
+        lines = [json.loads(line) for line in self.read("log.jsonl").splitlines()]
+        for line in lines:
+            line.pop("ts", None)
+        return lines
+
+    def test_a_standing_event_is_logged_again_when_its_condition_is_new(self):
+        """A standing event is compared with the newest line of its own family
+        only. A condition that comes back after something else happened there
+        is a new condition, and the log cannot end in `override_allow` while
+        the gate denies."""
+        # An expired file, `on`, `off`, one allowed call, then a new pause.
+        self.paused_for(600)
+        self.plant({"set_at": 1})
+        self.assertTrue(self.denied())
+        self.run_cli("on")
+        self.run_cli("off")
+        self.assertFalse(self.denied())
+        self.paused_now(since=2, until=time.time() + 600)
+        for _ in range(3):
+            self.assertTrue(self.denied())
+        self.assertEqual(
+            self.events(),
+            ["override_expired", "override_cleared", "override_set", "override_allow",
+             "override_expired"],
+        )
+        self.assertEqual(self.log()[0]["reason"], "cap")
+        self.assertEqual(self.log()[-1]["reason"], "pause_ended")
+
+        # An old form past the cap, then a file bound to another pause.
+        os.unlink(self.p("log.jsonl"))
+        now = int(time.time())
+        self.plant({"set_at": now - 8 * 86400})
+        self.assertTrue(self.denied())
+        self.plant({"set_at": now, "until": now + 600, "pause_since": 777})
+        for _ in range(2):
+            self.assertTrue(self.denied())
+        self.assertEqual(
+            self.log(),
+            [{"event": "override_expired", "scope": "global", "reason": "cap",
+              "set_at": now - 8 * 86400},
+             {"event": "override_expired", "scope": "global", "reason": "pause_ended",
+              "set_at": now}],
+        )
+        # The other reasons, each on its own line.
+        self.plant({"set_at": now - 7200, "until": now - 3600, "pause_since": 0})
+        self.assertTrue(self.denied())
+        self.plant({"set_at": now + 3600})
+        for _ in range(2):
+            self.assertTrue(self.denied())
+        self.assertEqual(
+            self.log()[2:],
+            [{"event": "override_expired", "scope": "global", "reason": "time",
+              "set_at": now - 7200},
+             {"event": "override_not_yet_valid", "scope": "global", "reason": "not_yet_valid",
+              "set_at": now + 3600}],
+        )
+        # A set time a little ahead is read as "now"; the line must not change
+        # with the clock, or it is written on every call.
+        os.unlink(self.p("log.jsonl"))
+        self.plant({"set_at": now + 120, "until": now + 600, "pause_since": 777})
+        for _ in range(3):
+            self.assertTrue(self.denied())
+            time.sleep(0.4)
+        self.assertEqual(self.events(), ["override_expired"])
+
+        # Malformed, valid, malformed again.
+        os.unlink(self.p("log.jsonl"))
+        self.plant(raw="{bad")
+        self.assertTrue(self.denied())
+        self.plant({"set_at": now})
+        self.assertFalse(self.denied())
+        self.plant(raw="[other")
+        for _ in range(2):
+            self.assertTrue(self.denied())
+        self.assertEqual(self.events(), ["override_error", "override_allow", "override_error"])
+
+        # A bad value, the value removed, another bad value: per key and source.
+        os.unlink(self.p("log.jsonl"))
+        os.unlink(self.p("override"))
+        for value in ("abc", "abc", None, "-3", "-3"):
+            env = {"LIMIT_GUARD_OVERRIDE_MAX_DAYS": value} if value else None
+            self.assertTrue(self.denied(env=env))
+        self.assertEqual(
+            [(e["key"], e["source"], e["type"], e["why"]) for e in self.log()],
+            [("OVERRIDE_MAX_DAYS", "env", "str", "not_a_number"),
+             ("OVERRIDE_MAX_DAYS", "env", "str", "not_positive")],
+        )
+        # The file and the environment both bad for one key: two lines, not
+        # two lines per call.
+        os.unlink(self.p("log.jsonl"))
+        self.write("config.json", None, raw='{"OVERRIDE_MAX_DAYS": true, "PAUSE_PCT": "x"}')
+        for _ in range(4):
+            self.assertTrue(self.denied(env={"LIMIT_GUARD_OVERRIDE_MAX_DAYS": "0"}))
+        self.assertEqual(
+            sorted((e["key"], e["source"], e["why"]) for e in self.log()),
+            [("OVERRIDE_MAX_DAYS", "env", "not_positive"),
+             ("OVERRIDE_MAX_DAYS", "file", "boolean"),
+             ("PAUSE_PCT", "file", "not_a_number")],
+        )
+
+    def test_a_session_event_is_not_part_of_the_global_override_family(self):
+        self.assertEqual(gate.log_family({"event": "override_expired", "scope": "global"}),
+                         "override")
+        self.assertEqual(gate.log_family({"event": "override_allow", "tool": "Read"}), "override")
+        self.assertEqual(gate.log_family({"event": "override_set", "scope": "session"}), "")
+        self.assertEqual(gate.log_family({"event": "session_override_allow"}), "")
+        self.assertEqual(gate.log_family({"event": "paused_five_hour"}), "state")
+        self.assertEqual(gate.log_family({"event": "state_bad_value"}), "state")
+        self.assertNotEqual(
+            gate.log_family({"event": "config_bad_value", "key": "A", "source": "env"}),
+            gate.log_family({"event": "config_bad_value", "key": "A", "source": "file"}),
+        )
+        self.assertEqual(gate.log_family({"event": 7}), "")
+        self.assertEqual(gate.log_family({}), "")
+
+    def test_off_replaces_and_on_removes_an_expired_override(self):
+        self.paused_for()
+        old = {"set_at": int(time.time() - 8 * DAY)}
+        self.plant(old)
+        self.assertTrue(self.denied())
+        rc, out, err = self.run_cli("off")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("until", self.stored())
+        self.assertFalse(self.denied())
+        self.plant(old)
+        rc, out, err = self.run_cli("on")
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(os.path.exists(self.p("override")))
+        self.assertTrue(self.denied())
+
+    def test_status_never_changes_the_override_file(self):
+        """Only `off` and `on` change it. A removal by status could take a
+        fresh override that `limit-guard off` had written a moment before."""
+        self.assertFalse(hasattr(gate, "remove_expired_override"))
+        self.paused_for()
+        now = time.time()
+        for label, raw in (
+            ("expired", json.dumps({"set_at": 1})),
+            ("of an earlier pause", json.dumps({"set_at": int(now), "until": now + 600,
+                                                "pause_since": 12345})),
+            ("malformed", "not json"),
+            ("set in the future", json.dumps({"set_at": int(now + DAY)})),
+            ("active", json.dumps({"set_at": int(now), "until": now + 600, "pause_since": 1})),
+        ):
+            self.plant(raw=raw, mtime=now - 60)
+            before = os.lstat(self.p("override"))
+            rc, out, err = self.run_cli("status")
+            self.assertEqual(rc, 0, err)
+            after = os.lstat(self.p("override"))
+            self.assertEqual(self.read("override"), raw, label)
+            self.assertEqual(
+                (after.st_ino, after.st_mtime_ns, after.st_size),
+                (before.st_ino, before.st_mtime_ns, before.st_size),
+                label,
+            )
+        self.assertNotIn("override_cleared", self.events())
+
+    def test_an_unbound_override_cannot_claim_more_than_the_five_hour_horizon(self):
+        """`off` with no pause writes an end at the 5-hour reset, at most the
+        five-hour horizon out. A file that is tied to no pause and claims days
+        was not written by `off`."""
+        self.paused_for(600)
+        now = time.time()
+        hour = 3600.0
+
+        def unbound(span):
+            return {"set_at": int(now), "until": int(now) + span, "pause_since": 0}
+
+        self.plant(unbound(7 * DAY - 60))
+        self.assertTrue(self.denied(), "seven days, tied to no pause")
+        self.plant(unbound(8 * hour + 60))
+        self.assertTrue(self.denied(), "just past the five-hour horizon")
+        rc, out, _ = self.run_cli("status")
+        self.assertIn("the override file is ignored (override expiry is implausible)", out)
+        self.plant(unbound(8 * hour - 60))
+        self.assertFalse(self.denied(), "inside the horizon")
+        self.plant(unbound(5 * hour))
+        self.assertFalse(self.denied(), "what `off` writes without a capture")
+        # A lower horizon lowers the limit, but never under the five hours
+        # that `off` writes when it has no window to go by.
+        low = {"LIMIT_GUARD_MAX_FIVE_HOUR_HORIZON_S": "3600"}
+        self.assertFalse(self.denied(env=low))
+        self.plant(unbound(5 * hour + 60))
+        self.assertTrue(self.denied(env=low))
+        # Tied to the pause, the same span is fine: the pause bounds it.
+        self.plant({"set_at": int(now), "until": now + 6 * DAY, "pause_since": 1})
+        self.assertFalse(self.denied(), "bound to the current pause")
+
+    def test_what_off_writes_with_no_pause_is_inside_that_horizon(self):
+        resets = time.time() + 8 * 3600 - 0.5  # the last plausible five-hour reset
+        self.write(
+            "rate_limits.json",
+            {"captured_at": int(time.time()),
+             "rate_limits": {"five_hour": {"used_percentage": 50, "resets_at": resets}}},
+        )
+        rc, out, err = self.run_cli("off")
+        self.assertEqual(rc, 0, err)
+        stored = self.stored()
+        self.assertEqual(stored["pause_since"], 0)
+        self.assertLessEqual(stored["until"], stored["set_at"] + 8 * 3600)
+        self.assertTrue(self.applies(time.time()), "the reader accepts what `off` wrote")
+        rc, out, _ = self.run_cli("status")
+        self.assertRegex(out, r"override \(global\): ACTIVE until \S.* \(7h\d\dm\)")
+        # The writer limits the end from the whole-second set_at it stores, so
+        # a reset a fraction past the horizon is trimmed, not written and then
+        # refused by the reader.
+        cfg, now = config(), time.time()
+        entry, text = gate.global_override_text(now + 9 * 3600, cfg, now)
+        self.assertEqual(entry["until"], int(now) + 8 * 3600)
+        self.assertEqual(json.loads(text), entry)
+        self.assertEqual(gate.override_not_honoured(text, state(), cfg, now), "")
+        entry, text = gate.global_override_text(now + 9 * DAY, cfg, now, pause_since=5.0)
+        self.assertEqual(entry["until"], int(now) + 7 * DAY, "tied to a pause: the cap")
+
+    def test_off_refuses_a_pause_it_cannot_be_tied_to(self):
+        """A pause with no usable `since` cannot bind an override. Written
+        with pause_since 0 it would cover every later pause, and written with
+        a NaN it would be refused by the reader after `off` said "set". Both
+        scopes apply the same test."""
+        until = time.time() + 600
+        session = {"CLAUDE_CODE_SESSION_ID": SID_A}
+        for label, raw, field in (
+            ("since zero", '{"paused": true, "window": "five_hour", "since": 0, "until": %f}',
+             "no start time (`since`)"),
+            ("since missing", '{"paused": true, "window": "five_hour", "until": %f}',
+             "no start time (`since`)"),
+            ("since negative", '{"paused": true, "window": "five_hour", "since": -5, "until": %f}',
+             "no start time (`since`)"),
+            ("since NaN", '{"paused": true, "window": "five_hour", "since": NaN, "until": %f}',
+             "an unusable start time (`since`)"),
+            ("since infinite", '{"paused": true, "window": "five_hour", "since": 1e999, "until": %f}',
+             "an unusable start time (`since`)"),
+        ):
+            self.write("state.json", None, raw=raw % until)
+            self.hot_cache()
+            for args, env in ((("off",), None), (("off", "--session"), session)):
+                rc, out, err = self.run_cli(*args, env=env)
+                self.assertEqual(rc, 1, (label, args))
+                self.assertIn("limit-guard: %s refused: state.json records a pause with %s"
+                              % (" ".join(args), field), err, label)
+                self.assertIn("No override was written.", err, label)
+                self.assertNotIn("Nothing was written", err, label)
+                # `resume` is not exempt from the gate: the text gives it to the
+                # user, and says what happens next.
+                self.assertIn("The user can clear that pause with `limit-guard resume` in a "
+                              "terminal", err, label)
+                self.assertIn("the next tool call can pause again", err, label)
+                self.assertIn("`limit-guard %s` works then. A new pause needs a new "
+                              "confirmation from the user." % " ".join(args), err, label)
+                self.assertTrue(
+                    err.endswith("This command set no override. Do not run it again "
+                                 "without a new confirmation from the user.\n"),
+                    (label, err),
+                )
+                self.assertNotIn("override set", out + err, label)
+            self.assertFalse(os.path.exists(self.p("override")), label)
+            self.assertFalse(os.path.exists(self.p("sessions")), label)
+            self.assertTrue(self.denied(), label)
+        self.paused_for(600)
+        rc, out, err = self.run_cli("off")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("It ends with the current pause", out)
+        self.assertEqual(self.stored()["pause_since"], 1, "the text follows what was written")
+
+    def test_a_pause_with_an_unusable_end_is_no_pause_for_off(self):
+        """The gate reads such a pause as expired, so `off` does too: it does
+        not refuse, and it does not bind to a pause that the next call clears."""
+        session = {"CLAUDE_CODE_SESSION_ID": SID_A}
+        for value in ("NaN", "Infinity", "1e300"):
+            for name in ("override", "log.jsonl"):
+                if os.path.exists(self.p(name)):
+                    os.unlink(self.p(name))
+            self.write(
+                "state.json", None,
+                raw='{"paused": true, "window": "five_hour", "since": 5, "until": %s}' % value,
+            )
+            rc, out, err = self.run_cli("off")
+            self.assertEqual(rc, 0, (value, err))
+            self.assertIn("No pause is active", out, value)
+            self.assertEqual(self.stored()["pause_since"], 0, value)
+            self.assertFalse(self.denied(), value)
+            rc, out, err = self.run_cli("off", "--session", env=session)
+            self.assertEqual(rc, 0, (value, err))
+            stored = json.loads(self.read(os.path.join("sessions", SID_A + ".json")))
+            self.assertEqual(stored["pause_since"], 0, value)
+            self.assertEqual(self.events().count("state_bad_value"), 1, self.events())
+
+    def test_off_decides_before_it_writes(self):
+        """No "override set" for an override that does not apply, and no file
+        for it either. `off` passes the bytes that it would write through the
+        reader's validation and the gate's own test, with its own
+        configuration. When the gate would ignore them, `off` writes no
+        override: no temp file, and an override of another command stays as
+        it is."""
+        tail = (
+            "No override was written. This command set no override. Do not run it again "
+            "without a new confirmation from the user.\n"
+        )
+        bound = (
+            "with this configuration. The keys that bound an override are "
+            "OVERRIDE_MAX_DAYS and MAX_SEVEN_DAY_HORIZON_S. No override was written."
+        )
+
+        def identity():
+            st = os.lstat(self.p("override"))
+            return st.st_ino, st.st_mtime_ns, st.st_ctime_ns, self.read("override")
+
+        # The small values add nothing to a whole-second set time, so the
+        # override would end at the moment it was set, at any clock reading.
+        for label, env, conf, names in (
+            ("horizon 0", {"LIMIT_GUARD_MAX_SEVEN_DAY_HORIZON_S": "0"}, None,
+             ("MAX_SEVEN_DAY_HORIZON_S is 0,", "zero or below disables every override")),
+            ("horizon -1", {"LIMIT_GUARD_MAX_SEVEN_DAY_HORIZON_S": "-1"}, None,
+             ("MAX_SEVEN_DAY_HORIZON_S is -1,", "zero or below disables every override")),
+            ("a cap of 1e-13 days", {"LIMIT_GUARD_OVERRIDE_MAX_DAYS": "1e-13"}, None,
+             ("it would end at once", bound)),
+            ("a cap of 1e-320 days", None, '{"OVERRIDE_MAX_DAYS": 1e-320}',
+             ("it would end at once", bound)),
+            # The horizon bounds the cap too, so the text names both keys and
+            # puts neither in brackets as the cause.
+            ("a horizon of 1e-8 s", None, '{"MAX_SEVEN_DAY_HORIZON_S": 1e-8}',
+             ("it would end at once", bound)),
+            # The end that `off` would write is not finite, and the validation
+            # of the reader refuses the content.
+            ("a horizon of -Infinity", {"LIMIT_GUARD_MAX_SEVEN_DAY_HORIZON_S": "-inf"}, None, ()),
+            ("a horizon of -Infinity in the file", None,
+             '{"MAX_SEVEN_DAY_HORIZON_S": -Infinity}', ()),
+        ):
+            for paused, other in ((True, False), (False, False), (True, True)):
+                where = (label, paused, other)
+                for name in ("override", "log.jsonl", "state.json", "config.json"):
+                    if os.path.exists(self.p(name)):
+                        os.unlink(self.p(name))
+                if paused:
+                    self.paused_for(600)
+                before = None
+                if other:
+                    # Another command, without this configuration, set an
+                    # override that the gate honours.
+                    rc, out, err = self.run_cli("off")
+                    self.assertEqual(rc, 0, err)
+                    self.assertFalse(self.denied(), where)
+                    before = identity()
+                    os.unlink(self.p("log.jsonl"))
+                if conf:
+                    self.write("config.json", None, raw=conf)
+                listing = set(os.listdir(self.statedir))
+                rc, out, err = self.run_cli("off", env=env)
+                self.assertEqual(rc, 1, (where, out))
+                self.assertIn("limit-guard: off refused: the gate would not honour the override: ",
+                              err, where)
+                for text in names:
+                    self.assertIn(text, err, where)
+                self.assertTrue(err.endswith(tail), (where, err))
+                self.assertNotIn("override set", out + err, where)
+                self.assertNotIn("removed", err, where)
+                self.assertNotIn("(OVERRIDE_MAX_DAYS)", err, where)
+                self.assertEqual(set(os.listdir(self.statedir)) - {"log.jsonl"}, listing, where)
+                self.assertIn("override_refused", self.events(), where)
+                self.assertNotIn("override_set", self.events(), where)
+                if other:
+                    self.assertEqual(identity(), before, where)
+                    if conf:
+                        os.unlink(self.p("config.json"))
+                    self.assertFalse(self.denied(), "the other override still applies: %s" % label)
+                else:
+                    self.assertFalse(os.path.exists(self.p("override")), where)
+                    if paused:
+                        self.assertTrue(self.denied(env=env), where)
+        # An accepted `off` is honoured by the next gate call, and the gate
+        # reads from the file what `off` validated in memory.
+        for name in ("override", "config.json"):
+            if os.path.exists(self.p(name)):
+                os.unlink(self.p(name))
+        self.paused_for(600)
+        rc, out, err = self.run_cli("off")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("override set, scope GLOBAL", out)
+        self.assertFalse(self.denied())
+        cfg, now = config(), time.time()
+        with open(self.p("override"), "rb") as fh:
+            parsed = gate.parse_global_override(fh.read(), 0.0, cfg, now)
+        self.assertEqual(parsed, gate.read_global_override(cfg, now))
+        self.assertEqual(gate.override_not_honoured(self.read("override"), state(
+            paused=True, since=1, until=now + 600), cfg, now), "")
+        # With the horizon at zero, `status` says why a file from before is ignored.
+        rc, out, _ = self.run_cli("status", env={"LIMIT_GUARD_MAX_SEVEN_DAY_HORIZON_S": "0"})
+        self.assertIn(
+            "the override file is ignored: MAX_SEVEN_DAY_HORIZON_S is zero or below, which "
+            "disables every override. `limit-guard on` removes it.",
+            out,
+        )
+
+    def test_a_cap_that_only_the_hook_knows_makes_the_gate_refuse_the_file(self):
+        """`off` can decide only with the configuration that it sees. A key
+        that is set in the hook's environment alone is not part of it; the
+        README says that these keys belong in config.json."""
+        hook = {"LIMIT_GUARD_OVERRIDE_MAX_DAYS": "0.1"}
+
+        def reset_in_four_hours():
+            self.write(
+                "rate_limits.json",
+                {"captured_at": int(time.time()),
+                 "rate_limits": {"five_hour": {"used_percentage": 50,
+                                               "resets_at": time.time() + 4 * 3600}}},
+            )
+
+        reset_in_four_hours()
+        rc, out, err = self.run_cli("off")  # a terminal, without the hook's value
+        self.assertEqual(rc, 0, err)
+        self.paused_for(600)
+        self.assertTrue(self.denied(env=hook), "four hours is past the hook's cap of 2.4")
+        last = json.loads(self.read("log.jsonl").splitlines()[-1])
+        self.assertEqual(last["event"], "override_error")
+        self.assertIn("override expiry is implausible", last["error"])
+        rc, out, _ = self.run_cli("status", env=hook)
+        self.assertIn("the override file is ignored (override expiry is implausible)", out)
+        # With the same value on both sides the override is written to fit.
+        rc, out, err = self.run_cli("off", env=hook)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("It never lasts longer than 0.1 days.", out)
+        self.assertFalse(self.denied(env=hook))
+        os.unlink(self.p("state.json"))
+        reset_in_four_hours()
+        rc, out, err = self.run_cli("off", env=hook)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("No pause is active. It ends at the cap of 0.1 days", out)
+        self.assertNotIn("5-hour reset", out)
+        stored = self.stored()
+        self.assertEqual(stored["until"], stored["set_at"] + 0.1 * DAY)
+
+    def test_a_symlinked_state_dir_with_a_trailing_slash_still_pauses(self):
+        """os.path.islink("link/") is false, so the gate takes the directory
+        behind the link and works in it. base_dir() returns LIMIT_GUARD_HOME
+        as it is: with the slash removed, ensure_dir() refuses the directory,
+        no pause can be saved, and the gate fails open."""
+        link = os.path.join(self.tmp, "linked-state")
+        os.symlink(self.statedir, link)
+        env = {"LIMIT_GUARD_HOME": link + "/"}
+        now = time.time()
+        # A capture at 99% starts a pause.
+        self.write(
+            "rate_limits.json",
+            {
+                "captured_at": int(now),
+                "rate_limits": {
+                    FIVE: {"used_percentage": 99.0, "resets_at": now + 3600},
+                    SEVEN: {"used_percentage": 20.0, "resets_at": now + 3 * DAY},
+                },
+            },
+        )
+        for _ in range(3):
+            self.assertTrue(self.denied(env=env))
+        self.assertIn("paused_five_hour", self.events())
+        self.assertTrue(json.loads(self.read("state.json"))["paused"])
+        # A stored manual pause holds.
+        for name in ("rate_limits.json", "state.json", "log.jsonl"):
+            os.unlink(self.p(name))
+        self.write(
+            "state.json",
+            {"paused": True, "since": now - 60, "until": now + 2 * DAY, "window": SEVEN,
+             "manual": True, "notified": False, "pct": 99.0, "reason": "5h at 99%"},
+        )
+        for _ in range(3):
+            self.assertTrue(self.denied(env=env))
+        self.assertNotIn("gate_error_fail_open", self.events())
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(gate.base_dir(), link + "/")
+
+    def test_a_trailing_slash_does_not_hide_a_symlinked_state_dir(self):
+        """`[ -L link/ ]` and os.path.islink("link/") are both false. `off`,
+        `on` and the `status` wording about `on` remove the slash before they
+        test for a symlink."""
+        self.paused_for()
+        old = {"set_at": 1}
+        self.plant(old)
+        link = os.path.join(self.tmp, "linked-state")
+        os.symlink(self.statedir, link)
+        for home in (link, link + "/", link + "//"):
+            env = {"LIMIT_GUARD_HOME": home}
+            for sub in ("off", "on"):
+                rc, out, err = self.run_cli(sub, env=env)
+                self.assertEqual(rc, 1, (home, sub))
+                self.assertIn("symlink", err, (home, sub))
+            rc, out, _ = self.run_cli("status", env=env)
+            self.assertEqual(rc, 0)
+            self.assertIn(
+                "the override file has expired and is ignored. `limit-guard on` refuses "
+                "this one",
+                out,
+            )
+            self.assertNotIn("`limit-guard on` removes it", out, home)
+            self.assertEqual(json.loads(self.read("override")), old, "left alone: %s" % home)
+            with mock.patch.dict(os.environ, env):
+                self.assertFalse(gate.on_removes_override(), home)
+
+    def test_status_names_on_for_an_active_override_only_when_on_removes_it(self):
+        self.paused_for(600)
+        self.plant({"set_at": int(time.time())})
+        rc, out, _ = self.run_cli("status")
+        self.assertIn("End it early with `limit-guard on`.", out)
+        link = os.path.join(self.tmp, "linked-state")
+        os.symlink(self.statedir, link)
+        env = {"LIMIT_GUARD_HOME": link}
+        rc, out, _ = self.run_cli("status", env=env)
+        self.assertIn("override (global): ACTIVE until", out)
+        self.assertIn(
+            "`limit-guard on` refuses this one; it stays until it ends or is removed by hand.", out
+        )
+        self.assertNotIn("End it early with `limit-guard on`", out)
+        rc, _, err = self.run_cli("on", env=env)
+        self.assertEqual(rc, 1, "and `on` does refuse it")
+        self.assertTrue(os.path.exists(self.p("override")))
+
+    def test_a_time_more_than_six_days_away_is_printed_with_its_date(self):
+        """A weekday alone names the wrong week there."""
+        now = time.time()
+        date = r"\d{4}-\d\d-\d\d \d\d:\d\d \S+"
+        self.assertRegex(gate.fmt_when(now + 5 * DAY, now), r"^\w{3} \d\d:\d\d \S+$")
+        self.assertRegex(gate.fmt_when(now + 60, now), r"^(\w{3} )?\d\d:\d\d \S+$")
+        for far in (6.1 * DAY, 7 * DAY, 400 * DAY, -7 * DAY):
+            self.assertRegex(gate.fmt_when(now + far, now), "^%s$" % date)
+        self.paused_for(600)
+        self.plant({"set_at": int(now + 400 * DAY)})
+        rc, out, _ = self.run_cli("status")
+        self.assertRegex(out, r"the override file is ignored until %s: its set time is in the "
+                              r"future" % date)
+        self.plant({"set_at": int(now)})
+        rc, out, _ = self.run_cli("status")
+        self.assertRegex(out, r"override \(global\): ACTIVE until %s \(16[78]h" % date)
+
+    def test_a_bad_cap_value_gives_the_default_and_one_log_line(self):
+        """Zero is not "no cap" and not "no override". A boolean is not a
+        number of days."""
+        self.paused_for(600)
+        now = time.time()
+        six, seven_and_a_half = {"set_at": int(now - 6 * DAY)}, {"set_at": int(now - 7.5 * DAY)}
+
+        def check(label, env=None):
+            if os.path.exists(self.p("log.jsonl")):
+                os.unlink(self.p("log.jsonl"))
+            for _ in range(2):
+                self.plant(six)
+                self.assertFalse(self.denied(env=env), label)
+                self.plant(seven_and_a_half)
+                self.assertTrue(self.denied(env=env), label)
+            lines = [json.loads(line) for line in self.read("log.jsonl").splitlines()]
+            bad = [l for l in lines if l["event"] == "config_bad_value"]
+            self.assertEqual(len(bad), 1, (label, lines))
+            self.assertEqual(bad[0]["key"], "OVERRIDE_MAX_DAYS")
+            rc, out, _ = self.run_cli("status", env=env)
+            self.assertIn("OVERRIDE_MAX_DAYS=7", out, label)
+
+        for value in ("0", "-1", "nan"):
+            check("environment %s" % value, {"LIMIT_GUARD_OVERRIDE_MAX_DAYS": value})
+        for value in ("true", "0", '"abc"'):
+            self.write("config.json", None, raw='{"OVERRIDE_MAX_DAYS": %s}' % value)
+            check("config.json %s" % value)
+
+    # --- what the user is told -------------------------------------------------
+
+    def test_off_and_status_name_the_end_and_the_rule(self):
+        self.paused_for(600)
+        rc, out, err = self.run_cli("off")
+        self.assertEqual(rc, 0, err)
+        self.assertRegex(
+            out, r"scope GLOBAL — every session on this machine is allowed, until \S.* \(\d+m\)\."
+        )
+        self.assertIn("It ends with the current pause: at its reset, or sooner", out)
+        self.assertIn("A later pause needs a new confirmation from the user.", out)
+        self.assertNotIn("needs a new `limit-guard off`", out, "the command is not the yes")
+        self.assertIn("It never lasts longer than 7 days.", out)
+        self.assertIn("End it early with `limit-guard on`.", out)
+        self.assertNotIn("allowed until `limit-guard on`", out)
+        rc, out, _ = self.run_cli("status", env={"CLAUDE_CODE_SESSION_ID": SID_A})
+        self.assertEqual(rc, 0)
+        self.assertRegex(
+            out, r"override \(global\): ACTIVE until \S.* \(\d+m\) — every session on this machine"
+        )
+        self.assertIn("It ends with the current pause.", out)
+        self.assertIn("this session: %s — allowed (global override until " % SID_A, out)
+        self.assertNotIn("allowed until `limit-guard on`", out)
+        self.assertTrue(os.path.exists(self.p("override")), "status keeps a live override")
+
+    def test_status_names_the_cap_for_a_file_of_an_older_version(self):
+        self.plant({"set_at": int(time.time() - DAY)})
+        rc, out, _ = self.run_cli("status")
+        self.assertRegex(out, r"override \(global\): ACTIVE until \S.* \(1\d\dh\S*\) — every session")
+        self.assertIn("set by an older version and ends at the cap of 7 days.", out)
+
+    def test_the_deny_text_names_the_new_end_of_the_global_scope(self):
+        self.paused_for()
+        out = self.decision(self.read_payload(SID_A))
+        reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn(
+            "`limit-guard off` lets EVERY session on this machine continue, also until "
+            "the window resets (end it with `limit-guard on`)",
+            reason,
+        )
+        self.assertNotIn("continue until `limit-guard on`", reason)
+
+
 class TestNotificationLogger(TempHome):
     def test_quota_notification_is_recorded(self):
         rc, out, err = self.run_gate(
@@ -1110,6 +2484,95 @@ class TestLogHygiene(TempHome):
         self.decision({"tool_name": "Read", "tool_input": {}})
         lines = [ln for ln in self.read("log.jsonl").splitlines() if ln.strip()]
         self.assertEqual(len(lines), 3)
+
+    def test_a_log_path_that_is_no_regular_file_never_blocks_the_gate(self):
+        """Each of these calls logs a line. A plain open of a FIFO waits for a
+        writer that never comes, the hook then runs into its timeout, and a
+        hook that timed out does not block the tool call. The gate must
+        answer in time, deny, and leave the path alone."""
+        call = json.dumps({"tool_name": "Read", "tool_input": {}})
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        log = self.p("log.jsonl")
+
+        def symlink(path):
+            # Larger than the size at which the log rotates.
+            with open(elsewhere, "w") as fh:
+                fh.write("x" * (gate.LOG_MAX_BYTES + 1))
+            os.symlink(elsewhere, path)
+
+        for kind, plant, test in (
+            ("FIFO", os.mkfifo, stat.S_ISFIFO),
+            ("directory", os.mkdir, stat.S_ISDIR),
+            ("symlink", symlink, stat.S_ISLNK),
+        ):
+            for case in ("OVERRIDE_MAX_DAYS 0", "since 1e20"):
+                where = (kind, case)
+                for name in ("config.json", "log.jsonl"):
+                    if os.path.isdir(self.p(name)) and not os.path.islink(self.p(name)):
+                        os.rmdir(self.p(name))
+                    elif os.path.lexists(self.p(name)):
+                        os.unlink(self.p(name))
+                now = time.time()
+                self.paused_now(since=1e20 if case == "since 1e20" else now - 60, until=now + 1800)
+                self.hot_cache()
+                if case == "OVERRIDE_MAX_DAYS 0":
+                    self.write("config.json", {"OVERRIDE_MAX_DAYS": 0})
+                plant(log)
+                for _ in range(2):
+                    proc = subprocess.run(
+                        [sys.executable, GATE_PATH], input=call, capture_output=True,
+                        text=True, env=self.env, timeout=5,
+                    )
+                    self.assertEqual(proc.returncode, 0, where)
+                    self.assertIn('"deny"', proc.stdout, where)
+                self.assertTrue(test(os.lstat(log).st_mode), where)
+                self.assertFalse(os.path.lexists(log + ".1"), where)
+                if kind == "symlink":
+                    self.assertEqual(os.path.getsize(elsewhere), gate.LOG_MAX_BYTES + 1, where)
+        # The same two inputs with a regular log: the line that was skipped.
+        os.unlink(log)
+        self.assertIsNotNone(self.decision(json.loads(call)))
+        self.assertIn("state_bad_value", self.read("log.jsonl"))
+        # A FIFO that takes the place of the log after the lstat: neither
+        # open waits, and neither descriptor is used. For append_log() the
+        # lstat is made to see a regular file.
+        os.unlink(log)
+        os.mkfifo(log)
+        code = (
+            "import importlib.util, os, sys\n"
+            "spec = importlib.util.spec_from_file_location('gate', sys.argv[1])\n"
+            "gate = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(gate)\n"
+            "log = gate.path_of(gate.LOG)\n"
+            "found = (gate._log_tail(log), gate._open_log(log, os.O_RDONLY),\n"
+            "         gate._open_log(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT))\n"
+            "real = os.lstat\n"
+            "os.lstat = lambda path, **kw: real(sys.argv[1] if path == log else path, **kw)\n"
+            "gate.append_log({'event': 'x'})\n"
+            "print(*found)\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code, GATE_PATH], capture_output=True, text=True,
+            env=self.env, timeout=5,
+        )
+        self.assertEqual((proc.stdout.strip(), proc.stderr), ("[] None None", ""))
+        self.assertTrue(stat.S_ISFIFO(os.lstat(log).st_mode))
+        # A symlink to a regular file elsewhere, planted after the lstat: no
+        # open follows it, so the file behind it is not read and not written.
+        os.unlink(log)
+        os.unlink(elsewhere)
+        kept = '{"event": "elsewhere"}\n'
+        with open(elsewhere, "w") as fh:
+            fh.write(kept)
+        os.symlink(elsewhere, log)
+        proc = subprocess.run(
+            [sys.executable, "-c", code, GATE_PATH], capture_output=True, text=True,
+            env=self.env, timeout=5,
+        )
+        self.assertEqual((proc.stdout.strip(), proc.stderr), ("[] None None", ""))
+        self.assertTrue(os.path.islink(log))
+        with open(elsewhere) as fh:
+            self.assertEqual(fh.read(), kept)
 
     def test_log_rotates_at_a_megabyte(self):
         with open(self.p("log.jsonl"), "w") as fh:
