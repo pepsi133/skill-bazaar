@@ -6190,5 +6190,325 @@ class TestCreditsSegment(Base):
         self.assertEqual(audit_violations(events), [])
 
 
+# 0.5.0: the context segment and the auto-compact window
+
+
+class TestContextWindow(Base):
+    """used_percentage is a share of the auto-compact window, not of the whole window."""
+
+    WINDOW = "ctx 201k/1M (20%)"
+    BOTH = WINDOW + " compact 50%"
+
+    def seg(self, ctx, **env) -> str:
+        os.environ.update({k: str(v) for k, v in env.items()})
+        text = json.dumps({"context_window": ctx})
+        # render() answers a builder that raises with the row of no data, and
+        # that row starts with "ctx ?%" too. The direct call hides nothing.
+        built = BS.build_segments(json.loads(text), BS.load_config(), {}, NOW)
+        self.assertEqual([s.key for s in built if s.key == "ctx"], ["ctx"])
+        return BS.render(text, now=NOW).split(" | ")[0]
+
+    def tok(self, tokens_in, tokens_out, pct, size=1000000) -> str:
+        return self.seg({"context_window_size": size, "total_input_tokens": tokens_in,
+                         "total_output_tokens": tokens_out, "used_percentage": pct})
+
+    def test_two_limits_show_two_figures(self):
+        row = self.render("compact-window.json")
+        self.assertIn(" | %s | " % self.BOTH, row)
+        self.assertNotIn("(50%)", row)
+
+    def test_percentage_beside_the_count_comes_from_the_count(self):
+        self.assertEqual(self.tok(190000, 0, 21), "ctx 190k/1M (19%)")
+        self.assertEqual(self.tok(10000, 0, 3), "ctx 10k/1M (1%)")
+        self.assertEqual(self.tok(130000, 2000, 13), "ctx 132k/1M (13%)")
+        self.assertEqual(self.tok(192000, 2000, 97, size=200000), "ctx 194k/200k (97%)")
+
+    def test_output_tokens_add_no_figure_when_the_limits_are_equal(self):
+        """used_percentage counts input tokens only, so it is compared with the input share."""
+        rows = {
+            (200000, 8000): "ctx 128k/200k (64%)",
+            (200000, 32000): "ctx 152k/200k (76%)",
+            (1000000, 8000): "ctx 608k/1M (60%)",
+            (1000000, 32000): "ctx 632k/1M (63%)",
+        }
+        for (size, out), want in rows.items():
+            with self.subTest(size=size, output=out):
+                self.assertEqual(self.tok(size * 6 // 10, out, 60, size=size), want)
+        self.assertEqual(self.tok(120000, 4000, 60, size=200000), "ctx 124k/200k (62%)")
+        self.assertEqual(self.tok(120000, 4001, 60, size=200000), "ctx 124k/200k (62%)")
+        self.assertEqual(self.tok(100000, 6000, 50, size=200000), "ctx 106k/200k (53%)")
+        self.assertEqual(self.tok(500000, 32000, 50), "ctx 532k/1M (53%)")
+
+    def test_output_tokens_do_not_remove_the_figure_of_a_smaller_window(self):
+        """An auto-compact window of 160k in a window of 200k, and of 400k in one of 1M."""
+        rows = {
+            (200000, 120000, 8000, 75): "ctx 128k/200k (64%) compact 75%",
+            (200000, 120000, 32000, 75): "ctx 152k/200k (76%) compact 75%",
+            (1000000, 200000, 8000, 50): "ctx 208k/1M (20%) compact 50%",
+            (1000000, 200000, 32000, 50): "ctx 232k/1M (23%) compact 50%",
+        }
+        for (size, tokens_in, out, pct), want in rows.items():
+            with self.subTest(size=size, output=out):
+                self.assertEqual(self.tok(tokens_in, out, pct, size=size), want)
+
+    def test_lower_reported_percentage_never_gets_the_label(self):
+        """An auto-compact window is never larger than the whole window."""
+        self.assertEqual(self.tok(200000, 0, 17), "ctx 200k/1M (20%)")
+        self.assertEqual(self.tok(201000, 0, -5), "ctx 201k/1M (20%)")
+        self.assertEqual(self.tok(960000, 0, 0), "ctx 960k/1M (96%)")
+
+    def test_unrounded_difference_decides_the_second_figure(self):
+        """More than 2.5 points above the input share, with neither number rounded first."""
+        from fractions import Fraction
+
+        self.assertEqual(self.tok(200000, 0, 22), "ctx 200k/1M (20%)")
+        self.assertEqual(self.tok(200000, 0, 22.5), "ctx 200k/1M (20%)")
+        self.assertEqual(self.tok(200000, 0, 22.6), "ctx 200k/1M (20%) compact 22%")
+        self.assertEqual(self.tok(200000, 0, 23), "ctx 200k/1M (20%) compact 23%")
+        self.assertEqual(self.tok(204999, 0, 23), "ctx 204k/1M (20%) compact 23%")
+        self.assertEqual(self.tok(205000, 0, 23), "ctx 205k/1M (20%)")
+        # One token across a whole percent changes nothing.
+        self.assertEqual(self.tok(209999, 0, 23), "ctx 209k/1M (20%)")
+        self.assertEqual(self.tok(210000, 0, 23), "ctx 210k/1M (21%)")
+        for tokens_in in range(1000, 1000001, 37000):
+            for pct in (0, 1, 2.9, 3, 19.5, 20, 22, 23, 24.99, 25, 40, 61.5, 70, 99.9, 100):
+                with self.subTest(tokens_in=tokens_in, pct=pct):
+                    above = Fraction(str(pct)) - Fraction(tokens_in * 100, 1000000)
+                    self.assertEqual("compact" in self.tok(tokens_in, 0, pct), above > Fraction(5, 2))
+
+    def test_percentage_as_a_string_is_compared_too(self):
+        self.assertEqual(self.tok(199000, 2000, "50"), self.BOTH)
+
+    def test_color_is_that_of_the_highest_printed_figure(self):
+        del os.environ["NO_COLOR"]
+        self.assertEqual(self.tok(378000, 2000, 96), "\033[38;5;160mctx 380k/1M (38%) compact 96%\033[0m")
+        self.assertEqual(self.tok(200000, 0, 72), "\033[38;5;179mctx 200k/1M (20%) compact 72%\033[0m")
+        self.assertEqual(self.tok(199000, 2000, 50), "\033[38;5;108m%s\033[0m" % self.BOTH)
+        self.assertEqual(self.tok(135000, 8000, 67, size=200000), "\033[38;5;179mctx 143k/200k (71%)\033[0m")
+        self.assertEqual(self.tok(960000, 0, 0), "\033[38;5;160mctx 960k/1M (96%)\033[0m")
+        # A reported figure that the row does not print decides no color.
+        self.assertEqual(self.tok(690000, 0, 70), "\033[38;5;108mctx 690k/1M (69%)\033[0m")
+        self.assertEqual(self.tok(940000, 0, 95), "\033[38;5;173mctx 940k/1M (94%)\033[0m")
+
+    def test_short_form_never_drops_the_hotter_figure(self):
+        """After a long response the count can be above the reported figure. Then the count stays."""
+        del os.environ["NO_COLOR"]
+
+        def forms(tokens_in, tokens_out, pct) -> tuple:
+            ctx = {"context_window_size": 200000, "total_input_tokens": tokens_in,
+                   "total_output_tokens": tokens_out, "used_percentage": pct}
+            return self.seg(ctx, COLUMNS=200), self.seg(ctx, COLUMNS=30)
+
+        self.assertEqual(forms(150000, 42000, 90), ("\033[38;5;160mctx 192k/200k (96%) compact 90%\033[0m",
+                                                    "\033[38;5;160mctx 192k/200k (96%)\033[0m"))
+        self.assertEqual(forms(130000, 62000, 72)[1], "\033[38;5;160mctx 192k/200k (96%)\033[0m")
+        self.assertEqual(forms(120000, 64000, 69)[1], "\033[38;5;173mctx 184k/200k (92%)\033[0m")
+        self.assertEqual(forms(120000, 64000, 70)[1], "\033[38;5;173mctx 184k/200k (92%)\033[0m")
+        # The reported figure is the higher one: it stays.
+        self.assertEqual(forms(150000, 2000, 90), ("\033[38;5;173mctx 152k/200k (76%) compact 90%\033[0m",
+                                                   "\033[38;5;173mctx compact 90%\033[0m"))
+
+    def test_short_form_keeps_the_figure_that_carries_the_warning(self):
+        """From the amber threshold up the compact figure stays. Below it the count stays."""
+        del os.environ["NO_COLOR"]
+
+        def row(pct, width) -> list:
+            os.environ["COLUMNS"] = str(width)
+            payload = {"vim": {"mode": "INSERT"}, "context_window": {
+                "context_window_size": 1000000, "total_input_tokens": 380000, "used_percentage": pct}}
+            return BS.render(json.dumps(payload), now=NOW).split(" | ")
+
+        for pct, color in ((69, 108), (70, 179), (96, 160)):
+            with self.subTest(pct=pct):
+                self.assertEqual(row(pct, 200)[1], "\033[38;5;%dmctx 380k/1M (38%%) compact %d%%\033[0m" % (color, pct))
+        self.assertEqual(row(69, 30)[1:], ["\033[38;5;108mctx 380k/1M (38%)\033[0m"])
+        self.assertEqual(row(70, 30)[1:], ["\033[38;5;179mctx compact 70%\033[0m"])
+        self.assertEqual(row(96, 30)[1:], ["\033[38;5;160mctx compact 96%\033[0m"])
+
+    def test_short_form_at_a_tie_follows_the_share_before_it_is_cut(self):
+        """Both rows print (70%) compact 70%. The share is 70.0 in the first and 70.4 in the second."""
+        def forms(tokens_out) -> tuple:
+            ctx = {"context_window_size": 200000, "total_input_tokens": 130000,
+                   "total_output_tokens": tokens_out, "used_percentage": 70}
+            return self.seg(ctx, COLUMNS=200), self.seg(ctx, COLUMNS=22)
+
+        self.assertEqual(forms(10000), ("ctx 140k/200k (70%) compact 70%", "ctx compact 70%"))
+        self.assertEqual(forms(10800), ("ctx 140k/200k (70%) compact 70%", "ctx 140k/200k (70%)"))
+
+    def test_two_row_layout_shows_each_short_form(self):
+        def bottom(tokens_in, tokens_out, pct, size) -> str:
+            os.environ.update(COLUMNS="28", BOBBY_STATUSLINE_LAYOUT="two-row")
+            payload = {"vim": {"mode": "INSERT"}, "model": {"display_name": "Opus 5"}, "context_window": {
+                "context_window_size": size, "total_input_tokens": tokens_in,
+                "total_output_tokens": tokens_out, "used_percentage": pct}}
+            top, row = BS.render(json.dumps(payload), now=NOW).split("\n")
+            self.assertEqual(top, "INSERT | Opus 5")
+            return row
+
+        self.assertEqual(bottom(380000, 0, 96, 1000000), "ctx compact 96%")
+        self.assertEqual(bottom(199000, 2000, 50, 1000000), self.WINDOW)
+        self.assertEqual(bottom(150000, 42000, 90, 200000), "ctx 192k/200k (96%)")
+
+    def test_reported_figure_is_shown_from_0_to_999(self):
+        """The limits of the spend segment."""
+        self.assertEqual(self.tok(199000, 2000, 150), self.WINDOW + " compact 150%")
+        for big in (1000, "1e3", 1e300):
+            with self.subTest(used_percentage=big):
+                self.assertEqual(self.tok(199000, 2000, big), self.WINDOW + " compact 999%")
+                self.assertEqual(self.seg({"used_percentage": big}), "ctx 999%")
+        self.assertEqual(self.seg({"used_percentage": -5}), "ctx 0%")
+        self.assertEqual(self.tok(199000, 2000, -5), self.WINDOW)
+
+    def test_boolean_is_no_token_count(self):
+        self.assertEqual(self.tok(True, 0, 50), "ctx 50%")
+        self.assertEqual(self.tok(True, 0, None), "ctx ?%")
+        self.assertEqual(self.tok(True, 0, 50, size=True), "ctx 50%")
+        self.assertEqual(self.tok(199000, True, 50), "ctx 199k/1M (19%) compact 50%")
+
+    def test_missing_percentage_shows_the_counted_share(self):
+        count = {"context_window_size": 1000000, "total_input_tokens": 199000, "total_output_tokens": 2000}
+        self.assertEqual(self.seg(count), self.WINDOW)
+        self.assertEqual(self.seg(dict(count, used_percentage=None)), self.WINDOW)
+        del os.environ["NO_COLOR"]
+        self.assertEqual(self.seg(dict(count, total_input_tokens=958000)),
+                         "\033[38;5;160mctx 960k/1M (96%)\033[0m")
+
+    def test_no_count_and_no_percentage_is_a_question_mark(self):
+        """Before the first response the payload carries zeros and null."""
+        start = {"context_window_size": 1000000, "total_input_tokens": 0, "total_output_tokens": 0,
+                 "current_usage": None, "used_percentage": None, "remaining_percentage": None}
+        self.assertEqual(self.seg(start), "ctx ?%")
+        self.assertEqual(self.seg({}), "ctx ?%")
+        self.assertEqual(self.seg(None), "ctx ?%")
+        self.assertEqual(self.seg("full"), "ctx ?%")
+        self.assertEqual(self.seg({"context_window_size": None, "total_input_tokens": None,
+                                   "total_output_tokens": None, "used_percentage": None}), "ctx ?%")
+        self.assertEqual(BS.render("", now=NOW).split(" | ")[0], "ctx ?%")
+
+    def test_percentage_that_is_no_number_stays_a_question_mark(self):
+        """A count does not replace a percentage that is there and cannot be read."""
+        for bad in ("abc", "", [50], {"a": 1}, True):
+            with self.subTest(used_percentage=bad):
+                self.assertEqual(self.tok(199000, 2000, bad), "ctx ?%")
+
+    def test_count_of_zero_shows_the_percentage_alone(self):
+        """After /compact the counts are zero until the next response."""
+        zeros = {"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 0,
+                 "cache_read_input_tokens": 0}
+        base = {"context_window_size": 1000000, "total_input_tokens": 0, "total_output_tokens": 0}
+        self.assertEqual(self.seg(dict(base, current_usage=zeros, used_percentage=0)), "ctx 0%")
+        self.assertEqual(self.seg(dict(base, current_usage=None, used_percentage=0)), "ctx 0%")
+        self.assertEqual(self.seg(dict(base, current_usage=zeros, used_percentage=50)), "ctx 50%")
+        self.assertEqual(self.seg(dict(base, current_usage=None, used_percentage=None)), "ctx ?%")
+        self.assertEqual(self.seg(dict(base, total_input_tokens=12000, used_percentage=3)), "ctx 12k/1M (1%)")
+
+    def test_missing_window_size_shows_the_percentage_alone(self):
+        for size in ({}, {"context_window_size": None}, {"context_window_size": 0},
+                     {"context_window_size": "big"}):
+            with self.subTest(size=size):
+                self.assertEqual(self.seg(dict(size, total_input_tokens=201000, used_percentage=50)), "ctx 50%")
+        self.assertEqual(self.seg({"total_input_tokens": 201000}), "ctx ?%")
+
+    def test_count_above_the_window_has_no_second_figure(self):
+        self.assertEqual(self.tok(298000, 2000, 61, size=200000), "ctx 61%")
+        self.assertEqual(self.tok(298000, 2000, None, size=200000), "ctx ?%")
+
+    def test_count_equal_to_the_window_is_a_count(self):
+        """The last count that the row shows. One token more and the percentage stands alone."""
+        self.assertEqual(self.tok(200000, 0, 100, size=200000), "ctx 200k/200k (100%)")
+        self.assertEqual(self.tok(190000, 8000, 95, size=200000), "ctx 198k/200k (99%)")
+        self.assertEqual(self.tok(190000, 10000, 95, size=200000), "ctx 200k/200k (100%)")
+        self.assertEqual(self.tok(190000, 10001, 95, size=200000), "ctx 95%")
+
+    def test_count_that_is_no_count_shows_the_percentage_alone(self):
+        self.assertEqual(self.tok(None, 2000, 50), "ctx 50%")
+        self.assertEqual(self.tok(0, 2000, 50), "ctx 50%")
+        self.assertEqual(self.tok(-5000, 2000, 50), "ctx 50%")
+        self.assertEqual(self.tok(199000, -2000, 50), "ctx 50%")
+        self.assertEqual(self.tok(199000, 2000, 50, size=10**13), "ctx 50%")
+        self.assertEqual(self.tok(199000, 2000, None, size=10**13), "ctx ?%")
+
+    def test_absurd_numbers_do_not_take_the_row_down(self):
+        """Numbers whose sum or share is infinite. The other segments stay as they are."""
+        full = json.loads(read_fixture("full.json"))
+        want = self.render("full.json").split(" | ")
+        self.assertEqual(want[1], "ctx 132k/1M (13%)")
+        cfg = BS.load_config()
+        cases = {
+            "an infinite sum": (1e308, 1e308, 1e308, 50, "ctx 50%"),
+            "an infinite share": (1e308, 1e307, 0, 50, "ctx 50%"),
+            "an infinite share and no percentage": (1e308, 1e307, 0, None, "ctx ?%"),
+            "an infinite sum and no percentage": (1e308, 1e308, 1e308, None, "ctx ?%"),
+        }
+        for name, (size, tokens_in, tokens_out, pct, ctx) in cases.items():
+            with self.subTest(case=name):
+                data = dict(full, context_window={
+                    "context_window_size": size, "total_input_tokens": tokens_in,
+                    "total_output_tokens": tokens_out, "used_percentage": pct})
+                BS.build_segments(data, cfg, {}, NOW)  # raises nothing
+                row = BS.render(json.dumps(data), now=NOW).split(" | ")
+                self.assertEqual(row[1], ctx)
+                self.assertEqual(row[:1] + row[2:], want[:1] + want[2:])
+
+    def test_second_figure_goes_before_the_segment(self):
+        both = "VISUAL LINE | " + self.BOTH
+        short = "VISUAL LINE | " + self.WINDOW
+        rows = {width: self.render("compact-window.json", COLUMNS=width) for width in range(1, 80)}
+        # Segments of a lower priority go first, and the second figure stays.
+        self.assertEqual(rows[len(both) + 2], both)
+        self.assertEqual(rows[len(both)], both)
+        # Then the second figure goes, and the segment stays.
+        self.assertEqual(rows[len(both) - 1], short)
+        self.assertEqual(rows[len(short)], short)
+        # A segment that went before the short form was chosen does not come
+        # back: " | +48/-9" has room at 40 columns and stays out.
+        self.assertEqual(rows[40], short)
+        # Then the segment goes.
+        self.assertEqual(rows[len(short) - 1], "VISUAL LINE")
+        for width, row in rows.items():
+            with self.subTest(width=width):
+                self.assertLessEqual(len(row), width)
+                self.assertEqual("compact" in row, width >= len(both))
+
+    def test_never_exceeds_columns(self):
+        for width in (40, 52, 60, 80, 100, 120, 160, 200, 240):
+            for layout in ("one-row", "two-row"):
+                with self.subTest(width=width, layout=layout):
+                    rows = self.render("compact-window.json", COLUMNS=width, BOBBY_STATUSLINE_LAYOUT=layout)
+                    for row in rows.split("\n"):
+                        self.assertLessEqual(len(row), width)
+
+    def test_two_row_layout_shortens_the_bottom_row(self):
+        rows = self.render("compact-window.json", COLUMNS=28, BOBBY_STATUSLINE_LAYOUT="two-row").split("\n")
+        self.assertEqual(rows[1], self.WINDOW)
+        rows = self.render("compact-window.json", COLUMNS=29, BOBBY_STATUSLINE_LAYOUT="two-row").split("\n")
+        self.assertEqual(rows[1], self.BOTH)
+
+    def test_lone_segment_shows_its_short_form_before_it_is_cut(self):
+        def lone():
+            return [BS.Seg("ctx", [(self.BOTH, None)], [(self.WINDOW, None)])]
+
+        order = ["ctx"]
+        self.assertEqual(BS.fit(lone(), len(self.BOTH), " | ", order)[0].text, self.BOTH)
+        self.assertEqual(BS.fit(lone(), len(self.BOTH) - 1, " | ", order)[0].text, self.WINDOW)
+        self.assertEqual(BS.fit(lone(), len(self.WINDOW), " | ", order)[0].text, self.WINDOW)
+        self.assertEqual(BS.fit(lone(), 10, " | ", order)[0].text, self.WINDOW[:10])
+        self.assertEqual(BS.fit([], 10, " | ", order), [])
+
+    def test_segment_switched_off_shows_neither_figure(self):
+        row = self.render("compact-window.json", BOBBY_STATUSLINE_SEGMENTS="-ctx")
+        self.assertNotIn("ctx", row)
+        self.assertNotIn("compact", row)
+
+    def test_demo_shows_both_forms(self):
+        env = dict(os.environ, COLUMNS="200")
+        result = subprocess.run([sys.executable, SCRIPT, "demo", "compact-window"],
+                                capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        blocks = dict(re.findall(r"COLUMNS (\d+)[^\n]*\n  ([^\n]*)\n", result.stdout))
+        self.assertIn(" | %s | " % self.BOTH, blocks["80"])
+        self.assertTrue(blocks["60"].endswith(" | " + self.WINDOW), blocks["60"])
+
+
 if __name__ == "__main__":
     unittest.main()

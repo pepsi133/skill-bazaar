@@ -1,1 +1,1 @@
-ctx 219k/1M (22%) | 7d 41% >Sun 11:46 | cache ? | Opus 5.5 | high effort | +40/-7
+ctx 219k/1M (21%) | 7d 41% >Sun 11:46 | cache ? | Opus 5.5 | high effort | +40/-7

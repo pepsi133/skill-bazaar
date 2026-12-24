@@ -1,0 +1,57 @@
+{
+  "context_window": {
+    "context_window_size": 1000000,
+    "current_usage": {
+      "cache_creation_input_tokens": 6000,
+      "cache_read_input_tokens": 190000,
+      "input_tokens": 3000,
+      "output_tokens": 2000
+    },
+    "remaining_percentage": 50,
+    "total_input_tokens": 199000,
+    "total_output_tokens": 2000,
+    "used_percentage": 50
+  },
+  "cost": {
+    "total_cost_usd": 2.18,
+    "total_duration_ms": 940000,
+    "total_lines_added": 48,
+    "total_lines_removed": 9
+  },
+  "effort": {
+    "level": "high"
+  },
+  "model": {
+    "display_name": "Opus 5 1M",
+    "id": "claude-opus-5"
+  },
+  "prompt_cache": {
+    "caching_observed": true,
+    "expires_at": 1789002520,
+    "hit_ratio": 0.94,
+    "last_miss_cause": null,
+    "misses": 0,
+    "recache_tokens_if_cold": 199000,
+    "requests": 31,
+    "ttl": "1h",
+    "warm": true
+  },
+  "rate_limits": {
+    "five_hour": {
+      "resets_at": 1789003600,
+      "used_percentage": 31
+    },
+    "seven_day": {
+      "resets_at": 1789345600,
+      "used_percentage": 9
+    }
+  },
+  "version": "2.1.358",
+  "vim": {
+    "mode": "VISUAL LINE"
+  },
+  "workspace": {
+    "current_dir": "/w",
+    "project_dir": "/w"
+  }
+}

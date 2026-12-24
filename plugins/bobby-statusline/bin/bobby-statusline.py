@@ -51,7 +51,7 @@ import stat
 import sys
 import time
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 # --------------------------------------------------------------------------
 # Paths
@@ -403,6 +403,11 @@ def _real(val):
     except (ValueError, OverflowError):
         return None
     return num if num - num == 0 else None
+
+
+def _token_count(val) -> float:
+    """A token count of the payload, or 0 for a value that is none. A boolean is none."""
+    return 0.0 if isinstance(val, bool) else _num(val, 0)
 
 
 def _clock(ts: float, now: float) -> str:
@@ -2116,13 +2121,17 @@ class Seg:
     Most segments are one piece. The badges and the changed-lines count carry
     more than one color, so the row is painted piece by piece rather than by
     special-casing a key at paint time.
+
+    `short` is a second, shorter list of pieces, or None. A row that is too
+    wide shows it before it drops the segment. Only the context segment has one.
     """
 
-    __slots__ = ("key", "parts")
+    __slots__ = ("key", "parts", "short")
 
-    def __init__(self, key: str, parts: list):
+    def __init__(self, key: str, parts: list, short: list | None = None):
         self.key = key
         self.parts = parts
+        self.short = short
 
     @property
     def text(self) -> str:
@@ -2139,14 +2148,25 @@ class Seg:
         return Seg(self.key, kept)
 
 
+# The context segment adds the reported used_percentage as a second figure when
+# it is more than this many points above the input tokens as a share of the
+# whole window. Neither number is rounded first. An auto-compact window is
+# never larger than the whole window, so a reported figure that is not higher
+# never gets the label. No state is kept between renders, so with two windows
+# of nearly the same size the label can come and go as a session grows.
+CTX_SAME_POINTS = 2.5
+CTX_COMPACT_LABEL = "compact"
+
+
 def build_segments(data: dict, cfg: dict, state: dict, now: float) -> list:
     g = GLYPHS[cfg["glyphs"]]
     on = cfg["segments"]
     out = []
 
-    def add(key, text, color=None):
+    def add(key, text, color=None, short=None):
+        """`short` is the (text, color) of the short form, for a segment that has one."""
         if on.get(key) and text:
-            out.append(Seg(key, [(text, color)]))
+            out.append(Seg(key, [(text, color)], [short] if short else None))
 
     def add_parts(key, parts):
         parts = [(t, c) for t, c in parts if t]
@@ -2174,26 +2194,50 @@ def build_segments(data: dict, cfg: dict, state: dict, now: float) -> list:
     add_parts("flags", [p for pair in badges for p in ((" ", None), pair)][1:])
 
     ctx = _obj(data, "context_window")
+    reported = ctx.get("used_percentage")
     # None for a value that is absent and for one that is no number: a green
     # "0%" for a percentage that could not be read would be a false all-clear.
-    pct = _real(ctx.get("used_percentage"))
-    size = _num(ctx.get("context_window_size"), 0)
-    used_tokens = _num(ctx.get("total_input_tokens"), 0) + _num(ctx.get("total_output_tokens"), 0)
-    if pct is None:
-        add("ctx", "ctx ?%", C_GREY)
-    elif size and used_tokens > size:
-        # total_input_tokens includes cache reads and writes, so the sum can
-        # exceed the window. The percentage is the authoritative number; a
-        # token count larger than the window would read as a fault.
-        add("ctx", "ctx %d%%" % pct, usage_color(pct))
-    elif size:
-        add(
-            "ctx",
-            "ctx %s/%s (%d%%)" % (fmt_tokens(used_tokens), fmt_tokens(size), pct),
-            usage_color(pct),
-        )
+    pct = _real(reported)
+    if pct is not None:
+        pct = max(0.0, min(999.0, pct))  # as the spend segment shows its percentage
+    size = _token_count(ctx.get("context_window_size"))
+    tokens_in = _token_count(ctx.get("total_input_tokens"))
+    tokens_out = _token_count(ctx.get("total_output_tokens"))
+    used_tokens = tokens_in + tokens_out
+    # A count that the row can show: input tokens, and a sum inside a window
+    # of a sane size. Everything else is no count: the zeros that the payload
+    # carries before the first response and after /compact, a negative or an
+    # infinite sum, and a sum above the window, because total_input_tokens
+    # includes cache reads and writes and a count larger than the window would
+    # read as a fault.
+    counted = tokens_in > 0 and tokens_out >= 0 and used_tokens <= size <= TOKENS_SANE
+    if not counted or (pct is None and reported is not None):
+        # The reported percentage alone, of the limit that Claude Code
+        # measured it against, or "?" for one that is absent or unreadable.
+        add("ctx", "ctx ?%" if pct is None else "ctx %d%%" % pct,
+            C_GREY if pct is None else usage_color(pct))
     else:
-        add("ctx", "ctx %d%%" % pct, usage_color(pct))
+        # The percentage beside the count comes from the count. The color of
+        # every form is that of the highest figure the form prints, so no
+        # figure that is not on the row decides a color.
+        share = used_tokens * 100.0 / size
+        whole = "ctx %s/%s (%d%%)" % (fmt_tokens(used_tokens), fmt_tokens(size), share)
+        if pct is not None and pct - tokens_in * 100.0 / size > CTX_SAME_POINTS:
+            # used_percentage is a share of the auto-compact window, which can
+            # be smaller than the whole window, and no field gives its size, so
+            # it is a second figure with a label of its own. It counts input
+            # tokens only, so it is compared with the input share: output
+            # tokens cannot switch the label on or off.
+            compact = "%s %d%%" % (CTX_COMPACT_LABEL, pct)
+            if pct >= share and usage_color(pct) != C_OK:
+                # The reported figure is the higher one and carries a warning
+                # color, so it is the one that stays.
+                short = ("ctx " + compact, usage_color(pct))
+            else:
+                short = (whole, usage_color(share))
+            add("ctx", "%s %s" % (whole, compact), usage_color(max(pct, share)), short=short)
+        else:
+            add("ctx", whole, usage_color(share))
 
     limits = _obj(data, "rate_limits")
     show_plan, show_cost = billing_view(cfg["billing"], limits)
@@ -2456,17 +2500,23 @@ def columns(fallback: int = 80) -> int:
 def fit(segments: list, width: int, sep: str, order: list) -> list:
     """Drop whole segments, lowest priority first, until the row fits.
 
-    No abbreviation and no wrapping in this version. The docs say long output
-    "may get truncated or wrap awkwardly", which is undefined behavior rather
-    than a layout, so the row is kept inside the width by construction.
+    No wrapping, and one abbreviation: a segment that has a short form shows
+    it when its turn to go comes, and goes at its next turn. The docs say long
+    output "may get truncated or wrap awkwardly", which is undefined behavior
+    rather than a layout, so the row is kept inside the width by construction.
     """
     rank = {key: i for i, key in enumerate(order)}
     kept = list(segments)
-    while len(kept) > 1:
+    while kept:
         if len(sep.join(s.text for s in kept)) <= width:
             return kept
         victim = max(kept, key=lambda s: rank.get(s.key, len(rank)))
-        kept.remove(victim)
+        if victim.short:
+            kept[kept.index(victim)] = Seg(victim.key, victim.short)
+        elif len(kept) > 1:
+            kept.remove(victim)
+        else:
+            break
     if not kept:
         return kept
     # One segment left. If even that does not fit, cut it rather than return an
