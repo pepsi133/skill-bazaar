@@ -98,15 +98,25 @@ claude plugin marketplace add pepsi133/skill-bazaar
 claude plugin install agent-delegation@skill-bazaar
 ```
 
-The plugin ships the skill alone, with no hooks. To use it in any SKILL.md-compatible tool,
-install by clone and symlink instead:
+The plugin ships the skill alone, with no hooks.
+
+As a plain skill in Claude Code, by clone and symlink into a project:
 
 ```bash
 git clone https://github.com/pepsi133/skill-bazaar.git
-ln -s "$(pwd)/skill-bazaar/skills/agent-delegation" ~/.claude/skills/agent-delegation
+mkdir -p /path/to/your-project/.claude/skills
+ln -sn "$(pwd)/skill-bazaar/skills/agent-delegation" /path/to/your-project/.claude/skills/agent-delegation
 ```
 
-Other tools and paths are in [`docs/install/`](../../docs/install/).
+For all your projects, link it at the personal level instead. This form is not verified
+here:
+
+```bash
+mkdir -p ~/.claude/skills
+ln -sn "$(pwd)/skill-bazaar/skills/agent-delegation" ~/.claude/skills/agent-delegation
+```
+
+The same routes, and `--plugin-dir` for a trial, are in [`docs/install/`](../../docs/install/).
 
 ## Contents
 

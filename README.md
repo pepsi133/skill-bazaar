@@ -9,35 +9,27 @@ A curated library of skills, plugins and MCP server configurations for
 [Claude Code](https://docs.anthropic.com/en/docs/claude-code).
 
 Every skill under `skills/` follows the open SKILL.md format, so another SKILL.md tool can
-also read it: see [docs/install/](docs/install/) for the setup guides.
+also read it.
 
 ## Quick Start
 
-```bash
-# Clone the repo
-git clone https://github.com/pepsi133/skill-bazaar.git
-cd skill-bazaar
-
-# Symlink all skills into Claude Code
-ln -s "$(pwd)/skills" ~/.claude/skills/marketplace
-```
-
-### Or install through the Claude Code marketplace
-
-There is no single bundle plugin — **every entry installs by name**. Each
-`skills/<name>/` is packaged as its own plugin, alongside the bundles under
-`plugins/<name>/`.
+Install through the Claude Code marketplace. There is no single bundle plugin — **every
+entry installs by name**. Each `skills/<name>/` is packaged as its own plugin, alongside
+the bundles under `plugins/<name>/`.
 
 ```bash
-# From a local clone
-claude plugin marketplace add /path/to/skill-bazaar
-# Or from GitHub
+# Add the marketplace from GitHub
 claude plugin marketplace add pepsi133/skill-bazaar
+# Or from a local clone:
+# claude plugin marketplace add /path/to/skill-bazaar
 
 claude plugin install mikrotik-routeros@skill-bazaar
 ```
 
-See [docs/install/](docs/install/) for detailed per-tool setup guides.
+[`.claude-plugin/marketplace.json`](.claude-plugin/marketplace.json) is the full list of
+entries. [docs/install/claude-code.md](docs/install/claude-code.md) holds the install
+commands for some of them, the clone and symlink route for one skill, the copy step for
+an MCP server config and the update commands.
 
 ## Repository Structure
 
@@ -48,7 +40,7 @@ skill-bazaar/
 ├── mcp-servers/            # Shared MCP server configurations
 ├── templates/              # Skeleton files for new contributions
 ├── roadmap/                # Kanban-style idea/progress tracking
-├── docs/install/           # Per-tool installation guides
+├── docs/install/           # Installation guide for Claude Code
 ├── .claude-plugin/         # marketplace.json — one entry per skill/plugin, here or in an outside repository
 └── .github/workflows/      # CI: validates SKILL.md/plugin/roadmap frontmatter on every PR
 ```

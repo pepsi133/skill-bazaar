@@ -6,26 +6,35 @@
 
 ## Installation
 
-### Option 1: Symlink all skills (recommended)
+### Option 1: Symlink individual skills
 
-Clone the marketplace repo, then symlink the skills directory:
+Clone the marketplace repo, then symlink each skill that you want into a project:
 
 ```bash
 git clone https://github.com/pepsi133/skill-bazaar.git
-ln -s "$(pwd)/skill-bazaar/skills" ~/.claude/skills/marketplace
+mkdir -p /path/to/your-project/.claude/skills
+ln -sn "$(pwd)/skill-bazaar/skills/mikrotik-routeros" /path/to/your-project/.claude/skills/mikrotik-routeros
 ```
 
-All skills will be automatically discovered by Claude Code at startup.
+The link target must be an absolute path, which `$(pwd)` gives: a relative target makes
+a link that points nowhere. With `-n`, a second run fails and does not put a link inside
+the clone.
 
-### Option 2: Symlink individual skills
+Verified with Claude Code 2.1.358: this project-level symlink in an empty project, then a
+`claude -p` run whose skill list shows the skill.
 
-If you only want specific skills:
+To have the skill in all your projects, link it at the personal level instead:
 
 ```bash
-ln -s /path/to/skill-bazaar/skills/mikrotik-routeros ~/.claude/skills/mikrotik-routeros
+mkdir -p ~/.claude/skills
+ln -sn "$(pwd)/skill-bazaar/skills/mikrotik-routeros" ~/.claude/skills/mikrotik-routeros
 ```
 
-### Option 3: Install from the marketplace (per skill or plugin)
+The personal-level form is not verified here. The Claude Code
+[skills documentation](https://code.claude.com/docs/en/skills) says that a `<skill-name>`
+entry in the personal or the project location can be a symlink.
+
+### Option 2: Install from the marketplace (per skill or plugin)
 
 There is no single bundle plugin. **Every entry in the marketplace is installed by
 name** — each `skills/<name>/` is packaged as its own plugin, alongside the bundles
@@ -50,8 +59,7 @@ The same commands are available as slash commands inside a session
 Verified with Claude Code 2.1.352 from an empty home directory: `claude plugin marketplace add`
 in both forms (GitHub `owner/repo` and a local path), then `claude plugin install` of every
 entry. CI repeats the local-path form on each pull request
-([`claude-plugin.yml`](../../.github/workflows/claude-plugin.yml)). Options 1 and 2 are not
-verified.
+([`claude-plugin.yml`](../../.github/workflows/claude-plugin.yml)).
 
 The authoritative list of what is on offer is
 [`.claude-plugin/marketplace.json`](../../.claude-plugin/marketplace.json).
@@ -66,21 +74,34 @@ claude --plugin-dir /path/to/skill-bazaar/skills/mikrotik-routeros
 
 ## MCP Server Configs
 
-To use shared MCP server configs, copy or merge them into your Claude Code
-MCP configuration:
+This repository ships no server configuration under `mcp-servers/` yet. The directory
+holds only its README, which describes the format.
+
+When a server configuration is there, copy its `mcp.json` into your project as
+`.mcp.json`. In the command, replace `SERVER_NAME` with the name of the server's
+directory under `mcp-servers/`:
 
 ```bash
-# Copy a specific server config
-cp skill-bazaar/mcp-servers/my-server/mcp.json .mcp.json
+cp skill-bazaar/mcp-servers/SERVER_NAME/mcp.json .mcp.json
 ```
 
-Or merge into your existing `.mcp.json`.
+Or merge it into your existing `.mcp.json`.
 
 ## Updating
+
+A plugin installed from the marketplace: refresh the marketplace, then update the plugin
+by the id that `claude plugin list` shows. In the second command, replace `PLUGIN_ID`
+with that id. The new version loads in your next session, or after you run
+`/reload-plugins` in a running one.
+
+```bash
+claude plugin marketplace update skill-bazaar
+claude plugin update PLUGIN_ID
+```
+
+A symlinked skill: pull the clone. The link follows it.
 
 ```bash
 cd /path/to/skill-bazaar
 git pull
 ```
-
-Symlinked skills update automatically when you pull.
