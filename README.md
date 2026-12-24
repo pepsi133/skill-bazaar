@@ -42,7 +42,7 @@ skill-bazaar/
 ├── roadmap/                # Kanban-style idea/progress tracking
 ├── docs/install/           # Installation guide for Claude Code
 ├── .claude-plugin/         # marketplace.json — one entry per skill/plugin, here or in an outside repository
-└── .github/workflows/      # CI: validates SKILL.md/plugin/roadmap frontmatter on every PR
+└── .github/workflows/      # CI: validation, plugin tests and security scans on every PR
 ```
 
 ### What goes where?

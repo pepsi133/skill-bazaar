@@ -1,0 +1,153 @@
+# ============================================================================
+# Plugin test suites
+# ============================================================================
+# A plugin keeps its tests in plugins/<plugin>/tests/. This workflow runs each
+# suite as a job of its own, so a required-check rule can name it. A suite
+# needs the Python standard library, the test runner of Node, or bash, and
+# nothing else: no job installs a package.
+#
+# Each suite runs with an empty home directory. A suite points every state
+# path at a temporary directory by itself. With the empty home, a test that
+# does not do so finds no state of the runner to read.
+#
+# Python is 3.13, as in the other workflows, with one exception: the
+# bobby-statusline job runs on Python 3.14. Its audit-hook tests hold a list
+# of the audit events of a render. On Python 3.13 the standard library raises
+# one more audit event during import (object.__getattr__), which that list
+# does not hold.
+#
+# Not run here: the selftest commands (for example
+# bobby-statusline.py --selftest). A selftest that measures time against a
+# budget is not a gate.
+#
+# Nothing discovers plugins/*/tests/: a new suite needs a job here.
+# ============================================================================
+
+name: Plugin tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bobby-statusline:
+    name: bobby-statusline tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        # 3.14, not the 3.13 of the other jobs: see the note at the top.
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Use an empty home directory
+        run: |
+          mkdir -p "$RUNNER_TEMP/home"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+
+      - name: Run the bobby-statusline unit tests
+        working-directory: plugins/bobby-statusline
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+
+  limit-guard:
+    name: limit-guard tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Use an empty home directory
+        run: |
+          mkdir -p "$RUNNER_TEMP/home"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+
+      - name: Run the limit-guard unit tests
+        run: python3 -m unittest discover -s plugins/limit-guard/tests -v
+
+  memory-dream:
+    name: memory-dream tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Use an empty home directory
+        run: |
+          mkdir -p "$RUNNER_TEMP/home"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+
+      - name: Run the memory-dream unit tests
+        run: python3 -m unittest discover -s plugins/memory-dream/tests -v
+
+  session-operator:
+    name: session-operator tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Use an empty home directory
+        run: |
+          mkdir -p "$RUNNER_TEMP/home"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+
+      - name: Run the boot script test against a fake tmux
+        run: bash plugins/session-operator/tests/test-ops-boot-rc.sh
+
+  ste:
+    name: ste tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Use an empty home directory
+        run: |
+          mkdir -p "$RUNNER_TEMP/home"
+          echo "HOME=$RUNNER_TEMP/home" >> "$GITHUB_ENV"
+
+      - name: Run the ste tests
+        working-directory: plugins/ste
+        run: node --test

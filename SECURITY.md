@@ -29,7 +29,8 @@ Claude Code runs without a prompt. CI scans both halves.
 
 Every action is pinned to a full commit SHA. Every tool package that a
 workflow installs is pinned in a lock file under `.github/ci-deps/`. The Python
-and Node runtimes follow their minor version (`3.13`, `24`).
+and Node runtimes follow their minor version (`3.13`, `24`). One job,
+`bobby-statusline tests` in `plugin-tests.yml`, runs on Python `3.14`.
 
 ## What the scans do not cover
 
@@ -65,8 +66,10 @@ files inside a skill tree, in any letter case: `conftest.py`, `test_*.py`,
 `GNUmakefile` and `.envrc`. It also rejects any symlink in a skill tree, and a
 symlinked skill tree.
 
-Put tests for a plugin in `plugins/<plugin>/tests/`. Put tests for repository
-tooling in `scripts/tests/`. Run the check locally:
+Put tests for a plugin in `plugins/<plugin>/tests/`. `plugin-tests.yml` runs a
+plugin's suite only when it has a job for that suite, so add the job with the
+suite. Put tests for repository tooling in `scripts/tests/`:
+`validate-skills.yml` runs every test there. Run the check locally:
 
 ```bash
 python3 scripts/check-skill-trees.py
