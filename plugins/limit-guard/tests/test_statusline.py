@@ -378,6 +378,151 @@ class TestCliAndStatus(TempHome):
         self.assertIn("cache: none", out)
         self.assertIn("PAUSE_PCT=95", out)
 
+    def blind_lines(self, out):
+        return [line for line in out.splitlines() if line.startswith("blind:")]
+
+    def capture_aged(self, seconds, five=23.5):
+        self.write(
+            "rate_limits.json",
+            {"captured_at": int(time.time() - seconds),
+             "rate_limits": live(five=five)["rate_limits"]},
+        )
+
+    def assert_no_instruction(self, line):
+        """The line is a statement for the user. `status` output lands in the
+        model's context, so it must not read as an order to edit settings."""
+        for imperative in ("run `", "Run `", "add the", "Add the", "edit ", "Edit "):
+            self.assertNotIn(imperative, line)
+
+    def test_status_says_so_when_nothing_has_ever_captured(self):
+        """The gate is blind without the status line wrapper, and a plugin
+        cannot set statusLine itself. `status` is where the user finds out."""
+        rc, out, err = self.run_cli("status")
+        self.assertEqual(rc, 0, err)
+        blind = self.blind_lines(out)
+        self.assertEqual(len(blind), 1, out)
+        self.assertIn("no capture exists", blind[0])
+        self.assertIn("status line wrapper is probably not configured", blind[0])
+        self.assertIn("`limit-guard install` prints the setting", blind[0])
+        self.assertIn("or this session renders no status line", blind[0])
+        self.assert_no_instruction(blind[0])
+
+    def test_status_says_so_when_the_capture_is_stale(self):
+        self.capture_aged(2 * 3600)
+        rc, out, err = self.run_cli("status")
+        self.assertEqual(rc, 0, err)
+        blind = self.blind_lines(out)
+        self.assertEqual(len(blind), 1, out)
+        self.assertIn("the last capture is 2h old (limit 15m)", blind[0])
+        self.assertIn("status line wrapper is probably not configured", blind[0])
+        self.assertIn("`limit-guard install` prints the setting", blind[0])
+        self.assertIn("or this session renders no status line", blind[0])
+        self.assert_no_instruction(blind[0])
+        # The threshold is the one the gate uses for "no data", not a new one.
+        rc, out, err = self.run_cli("status", env={"LIMIT_GUARD_MAX_CACHE_AGE_S": "10800"})
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.blind_lines(out), [])
+
+    def test_no_stale_line_while_paused_or_within_one_wake_hop(self):
+        """A session that wakes from a ScheduleWakeup hop runs `status` before
+        its status line has drawn again. Its own pause proves the wrapper
+        works, so the line would be false there."""
+        self.capture_aged(2 * 3600, five=99)
+        self.write(
+            "state.json",
+            {"paused": True, "since": 1, "until": time.time() + 600, "window": "five_hour"},
+        )
+        rc, out, err = self.run_cli("status")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("PAUSED (auto)", out)
+        self.assertIn("(STALE)", out)
+        self.assertEqual(self.blind_lines(out), [], "paused")
+        os.unlink(self.p("state.json"))
+        # Not paused: quiet for one hop (WAKE_CAP_S + WAKE_PAD_S), then it says so.
+        self.capture_aged(20 * 60)
+        rc, out, err = self.run_cli("status")
+        self.assertIn("cache: 20m old (STALE)", out)
+        self.assertEqual(self.blind_lines(out), [], "20 minutes")
+        self.capture_aged(3660 - 30)
+        rc, out, err = self.run_cli("status")
+        self.assertEqual(self.blind_lines(out), [], "just inside one hop")
+        self.capture_aged(3660 + 30)
+        rc, out, err = self.run_cli("status")
+        self.assertEqual(len(self.blind_lines(out)), 1, "just past one hop")
+        rc, out, err = self.run_cli("status", env={"LIMIT_GUARD_WAKE_CAP_S": "600"})
+        self.capture_aged(20 * 60)
+        rc, out, err = self.run_cli("status", env={"LIMIT_GUARD_WAKE_CAP_S": "600"})
+        self.assertEqual(len(self.blind_lines(out)), 1, "the allowance follows the config")
+
+    def test_no_blind_line_of_any_kind_while_a_pause_is_active(self):
+        """The pause is what the user has to know, and the gate holds it
+        without a capture. A missing capture during a pause is no reason to
+        send the user to the wrapper."""
+        pause = {"paused": True, "since": 1, "until": time.time() + 600, "window": "five_hour"}
+        self.write("state.json", pause)
+        for label, raw in (
+            ("no capture", None),
+            ("an empty capture", ""),
+            ("a capture that is not JSON", "{nope"),
+            ("a capture with no captured_at", '{"rate_limits": null}'),
+            ("a capture with no window", '{"captured_at": %d, "rate_limits": null}' % time.time()),
+            ("a capture three days old",
+             '{"captured_at": %d, "rate_limits": null}' % (time.time() - 3 * 86400)),
+        ):
+            if raw is None:
+                self.assertFalse(os.path.exists(self.p("rate_limits.json")))
+            else:
+                self.write("rate_limits.json", None, raw=raw)
+            rc, out, err = self.run_cli("status")
+            self.assertEqual(rc, 0, err)
+            self.assertIn("PAUSED (auto)", out, label)
+            self.assertEqual(self.blind_lines(out), [], label)
+        # A pause whose end has passed is no active pause: the line is back.
+        os.unlink(self.p("rate_limits.json"))
+        self.write("state.json", dict(pause, until=time.time() - 5))
+        rc, out, err = self.run_cli("status")
+        self.assertEqual(len(self.blind_lines(out)), 1, out)
+        self.assertIn("no capture exists", self.blind_lines(out)[0])
+        # A capture stamped in the future has a negative age: it counts as
+        # fresh, for this line as for the gate.
+        os.unlink(self.p("state.json"))
+        self.capture_aged(-3600)
+        rc, out, err = self.run_cli("status")
+        self.assertEqual(self.blind_lines(out), [])
+        self.assertNotIn("(STALE)", out)
+
+    def test_status_says_so_when_a_fresh_capture_holds_no_window(self):
+        """The first capture of a session has no rate_limits, and neither has
+        any capture of a session that is not claude.ai Pro/Max. The gate
+        cannot pause on that either, and the wrapper is not to blame."""
+        for limits in (None, {"spend_limit": {"used_percentage": 5, "resets_at": 2 ** 33}}):
+            self.write(
+                "rate_limits.json", {"captured_at": int(time.time()), "rate_limits": limits}
+            )
+            rc, out, err = self.run_cli("status")
+            self.assertEqual(rc, 0, err)
+            blind = self.blind_lines(out)
+            self.assertEqual(len(blind), 1, out)
+            self.assertIn("the last capture holds no five_hour or seven_day window", blind[0])
+            self.assertIn("only after the first API response of a session", blind[0])
+            self.assertNotIn("wrapper", blind[0])
+            self.assert_no_instruction(blind[0])
+        # A restarted session inside a pause: the pause line says enough.
+        self.write(
+            "state.json",
+            {"paused": True, "since": 1, "until": time.time() + 600, "window": "five_hour"},
+        )
+        rc, out, err = self.run_cli("status")
+        self.assertIn("PAUSED (auto)", out)
+        self.assertEqual(self.blind_lines(out), [])
+
+    def test_status_is_quiet_about_the_wrapper_after_a_fresh_capture(self):
+        self.run_statusline(json.dumps(live()))
+        rc, out, err = self.run_cli("status")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.blind_lines(out), [])
+        self.assertNotIn("limit-guard install", out)
+
     def test_status_exits_0_and_says_paused(self):
         """The skill tells the model to run `limit-guard status` first on every
         wake. A non-zero exit surfaces there as a failed command and invites a

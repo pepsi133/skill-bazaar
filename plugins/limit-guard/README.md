@@ -56,7 +56,7 @@ Decision, evaluated on every tool call:
 | Paused, anything else | deny |
 
 Two overrides sit in front of that table: the global one allows every session, and a
-per-session one allows a single session. See [Overrides](#overrides).
+per-session one allows a single session. Both end by themselves. See [Overrides](#overrides).
 
 A window whose `resets_at` has passed counts as 0% — Claude Code drops a window after its
 reset, and a stale copy of a full window must not pin the session shut.
@@ -88,10 +88,12 @@ anyway, there are two overrides, and they differ in scope:
 | Command | Scope | Ends |
 |---|---|---|
 | `limit-guard off --session` | the Claude Code session that runs it; every other session stays paused | with the pause it was taken in: at that pause's reset, or as soon as that pause ends early (a later pause needs a new yes). Taken with no pause, at the 5-hour reset, or after 5 hours without one. Early with `limit-guard on --session` |
-| `limit-guard off` | every session on this machine | only at `limit-guard on` |
+| `limit-guard off` | every session on this machine | by the same rule: with the pause it was taken in, or, taken with no pause, at the 5-hour reset, or after 5 hours without one. In every case no later than `OVERRIDE_MAX_DAYS` days after it was set (default 7). Early with `limit-guard on` |
 
 **The rule: a session runs either override only after the user has explicitly confirmed
-that scope in that session, and then tells the user which scope it used.** Without that
+that scope in this session, for this pause, and then tells the user which scope it
+used.** A confirmation covers the current pause only: a yes given for an earlier pause
+does not count. Without that
 confirmation it runs neither. The rule is in the skill's core text and in every deny
 message, which names both commands with their scopes and tells the model what to ask. A
 paused model can therefore act on the user's answer: the exact commands above pass the
@@ -117,14 +119,84 @@ the side of the pause.
 **A planted or edited session file does not open the gate.** The gate fails open on its
 own errors, but not here: a symlinked, unreadable or non-regular session file, or a
 symlinked `sessions/`, counts as no override, and the pause holds. An expiry more than
-eight days out (from now, or from when the override was set) is ignored.
+eight days out (from now, or from when the override was set) is ignored, and so is a file
+with a number that is not finite.
+
+**The global override ends by itself.** `limit-guard off` stores when it was set, when it
+ends, and the pause it was taken in. The gate applies the session rule to it, and a hard
+cap on top: `OVERRIDE_MAX_DAYS` days after it was set (default 7; a value above 8 counts
+as 8). An override that has ended is no override, and the pause applies. Before 0.4.0 the
+global override lasted until `limit-guard on`.
+
+`limit-guard off` in a pause ties the override to that pause by the pause's start time
+(`since`). When `state.json` records an active pause with no usable `since` (missing,
+zero, negative, NaN, infinite or out of range for the clock), `off` refuses, writes
+nothing and exits 1. `off --session` applies the same test. The message names the field
+and says that the user can clear the pause with `limit-guard resume` in a terminal. A
+pause whose `until` is unusable counts as no pause, as it does in the gate.
+
+**`off` decides before it writes.** `off` builds the content of the file in memory and
+passes it through the functions that the gate uses to read and to test an override, with
+the state and the configuration that `off` itself sees. If the gate would not honour the
+override, `off` writes no override, leaves a file that is already there as it is, prints
+the reason and exits 1. The global `off` prints "override set" only for an override that
+applies. `off --session` has no such test (see Limitations). Two configurations give
+this refusal: a `MAX_SEVEN_DAY_HORIZON_S` of zero or below, which disables every
+override, global and per session, and a cap so small that the override would end at
+once. The cap comes from `OVERRIDE_MAX_DAYS` and from a positive
+`MAX_SEVEN_DAY_HORIZON_S`, and it counts from the whole second in which the override is
+set. With a cap below one second, `off` refuses when that end is already past.
+Otherwise it prints "override set" for an override that ends within the same second.
+A refusal that begins with "limit-guard: off refused" or "limit-guard: off --session
+refused" ends with the statement that the command set no override, and that a new run
+needs a new confirmation from the user. These texts stop `off` too and do not end with
+it: the two symlink refusals ("state dir is a symlink, refusing" and "override is a
+symlink, refusing"), a text that begins with "off failed" or "off --session failed", the
+text of `off --session` for a missing session id, and a usage error.
+
+**Set the keys that bound an override in `config.json`.** These are `OVERRIDE_MAX_DAYS`,
+`MAX_FIVE_HOUR_HORIZON_S` and `MAX_SEVEN_DAY_HORIZON_S`. The hook and a terminal then
+read the same values. A smaller value that only the hook's environment holds is unknown
+to `off` in a terminal. The gate then ends an override tied to a pause at its own,
+smaller cap, sooner than `off` printed. For an override tied to no pause, `off` can
+write an end past the gate's limit, and the gate refuses that file as implausible.
+
+**Only `limit-guard off` and `limit-guard on` change the `override` file.** The gate and
+`limit-guard status` read it and never write, rename or remove it. The gate logs an
+ignored file with the reason (`cap`, `time`, `pause_ended`, `horizon`, `not_yet_valid`)
+or with the error; Security posture says when a repeated line is suppressed.
+`limit-guard status` reports a file that has expired, ended with its pause, is malformed
+or is ignored for another reason, and names `limit-guard on` as the command that removes
+it. `limit-guard on` refuses a symlinked file and a symlinked state directory, and cannot
+remove a directory; `status` then says that instead, for an active override too.
+`limit-guard off` replaces the file.
+
+**Two forms of the file are valid.** The new form holds `set_at`, `until` and
+`pause_since`, all finite numbers. The old form is what an older version wrote: a
+zero-length file, or an object whose only time field is a finite `set_at`. It holds no
+end time. It stays valid after an upgrade and ends at the cap, counted from its `set_at`,
+or from the file's modification time when the file is empty. Every other content is
+malformed and never opens the gate: text that is not JSON, JSON that is not an object,
+bytes other than JSON whitespace after the object, an unusable `set_at`, more than 4096
+bytes.
+
+The hardening of the session file applies to `override` too. A symlinked, unreadable or
+non-regular file is no override. Nor is a new-form file whose end lies further out than
+`limit-guard off` writes: more than eight days after its set time when it is tied to a
+pause, and more than the five-hour horizon after it when it is tied to none. That horizon
+is `MAX_FIVE_HOUR_HORIZON_S` or five hours, whichever is longer, and never more than the
+cap. The pause holds.
+
+A file whose set time lies more than five minutes ahead of the clock is ignored until
+the clock is within five minutes of that time, and counts from then on. See Limitations.
 
 **Concurrency.** Each session writes only its own file, and every write is a temp file
 plus a rename in the same directory, so sessions that set overrides at the same time
-cannot tear or lose each other's. `limit-guard status` removes session files that expired
-more than an hour ago.
+cannot tear or lose each other's. `limit-guard status` removes session files that are
+invalid or that expired more than an hour ago.
 
-`limit-guard status` shows both scopes: `override (global): ACTIVE …` or `off`, one
+`limit-guard status` shows both scopes: `override (global): ACTIVE until <time> …`, `off`, or
+`off — the override file …` with the reason for a file that does not apply; one
 `override (session): <id> until <time>` line per live session override, and, inside a
 session, a `this session: <id> — allowed …` or `— no override; the pause applies` line.
 
@@ -194,6 +266,9 @@ session, a `this session: <id> — allowed …` or `— no override; the pause a
    limit-guard status
    ```
 
+   While the gate has no usable capture, `limit-guard status` prints a line that starts
+   with `blind:`. See [CLI](#cli).
+
 ## Requirements
 
 - **`python3` on `PATH`.** The hooks in `hooks/hooks.json` invoke `python3` by name.
@@ -222,6 +297,12 @@ hard limit for anyone who has no config file. To pause later, at 99%, write:
 
 `limit-guard status` prints the thresholds in force.
 
+A value that cannot be read as a number is skipped, for every key: text, a list, an
+integer too large for a float. `log.jsonl` gets a `config_bad_value` line with the key,
+the source, the type of the value and the reason, and never the value. The lower source
+stays in force: a bad environment value leaves the value of the file, and a bad file
+value leaves the default. `null` and an empty string count as not set and write no line.
+
 | Key | Default | Meaning |
 |---|---|---|
 | `PAUSE_PCT` | 95 | pause at or above this used-percentage |
@@ -229,9 +310,10 @@ hard limit for anyone who has no config file. To pause later, at 99%, write:
 | `MAX_AUTO_WAIT_S` | 36000 | 7-day resets further out than this go to manual mode |
 | `MAX_CACHE_AGE_S` | 900 | a capture older than this counts as no data |
 | `MAX_FIVE_HOUR_HORIZON_S` | 28800 | a 5h window resetting further out than this is ignored as implausible |
-| `MAX_SEVEN_DAY_HORIZON_S` | 691200 | a 7d window resetting further out than this is ignored as implausible |
+| `MAX_SEVEN_DAY_HORIZON_S` | 691200 | a 7d window resetting further out than this is ignored as implausible. No override ends further out than this either. Zero or below switches the 7-day window off and disables every override |
 | `WAKE_CAP_S` | 3600 | cap on a single `ScheduleWakeup` hop |
 | `WAKE_PAD_S` | 60 | wake this long after the reset |
+| `OVERRIDE_MAX_DAYS` | 7 | the global override ends this many days after it was set, at the latest. A value above 8 counts as 8. A boolean, zero, a negative value and NaN are skipped like a value that is not a number (see above). A tiny positive value is accepted, and `limit-guard off` then refuses because the override would end at once. `MAX_SEVEN_DAY_HORIZON_S` bounds the cap too |
 | `DISABLED` | 0 | `1` turns the gate off entirely |
 | `UNICODE` | 0 | `1` draws the badge with `↻`, `⏸`, and `→`. Off by default: those glyphs are ambiguous-width, and some terminals paint them over the next character. ASCII is `5h 24% >14:05` and `[PAUSED >14:05]` |
 
@@ -239,17 +321,17 @@ Also: `LIMIT_GUARD_HOME` (state directory), `LIMIT_GUARD_PYTHON`, `LIMIT_GUARD_I
 `NO_COLOR` / `LIMIT_GUARD_NO_COLOR`.
 
 `limit-guard off` writes the global override file, which makes the gate allow every
-session and log that it did; `limit-guard on` removes it. The per-session override is
-described in [Overrides](#overrides).
+session and log that it did, until the override ends; `limit-guard on` removes it. Both
+overrides are described in [Overrides](#overrides).
 
 ## CLI
 
 | Command | Does |
 |---|---|
-| `limit-guard status` | one-line status, raw per-window numbers, cache age, thresholds. Always exits 0 — the model is told to run it on every wake, and a non-zero exit reads there as a failed command. |
+| `limit-guard status` | one-line status, raw per-window numbers, cache age, thresholds, overrides. Prints a `blind:` line when the gate cannot start a pause and no pause is active: no capture exists, the last one is older than both `MAX_CACHE_AGE_S` and one wake hop (`WAKE_CAP_S` + `WAKE_PAD_S`), or a fresh one holds neither usage window. A capture between those two ages shows as `(STALE)` on the cache line and gets no `blind:` line. A capture stamped in the future counts as fresh. The line is a statement, not an instruction. Reports an `override` file that does not apply and changes nothing at the global `override` path; it removes session override files that are invalid or expired more than an hour ago. Always exits 0 — the model is told to run it on every wake, and a non-zero exit reads there as a failed command. |
 | `limit-guard resume` | clear a pause. **Not exempt from the gate**: this is the human's escape hatch, and a paused model that could run it would have no pause. |
-| `limit-guard off` / `on` | set / clear the **global** override: every session on this machine |
-| `limit-guard off --session` / `on --session` | set / clear the override for **this session only**; needs `CLAUDE_CODE_SESSION_ID`, so it runs inside a Claude Code session |
+| `limit-guard off` / `on` | set / clear the **global** override: every session on this machine. `off` prints when it ends, or refuses with exit 1 and the reason (see [Overrides](#overrides)). `on` also removes an expired or ignored `override` file |
+| `limit-guard off --session` / `on --session` | set / clear the override for **this session only**; needs `CLAUDE_CODE_SESSION_ID`, so it runs inside a Claude Code session. `off --session` refuses the same pause that `off` refuses |
 | `limit-guard install` | print the settings.json snippet — edits nothing |
 | `limit-guard selftest` | run the decision function over built-in fixtures; touches no state |
 
@@ -277,7 +359,8 @@ signature of `capture()` breaks it, and a test on that side fails when it does. 
 ## State
 
 `~/.claude/limit-guard/`, every file mode 0600, every write atomic (tmp + rename), every
-path refused if it is a symlink.
+path refused if it is a symlink. One exception: a symlinked state directory that
+`LIMIT_GUARD_HOME` names with a trailing `/` or `/.` (see Limitations).
 
 | File | Contents |
 |---|---|
@@ -286,7 +369,7 @@ path refused if it is a symlink.
 | `status.md` | one human-readable line, rewritten on every state change and every statusline run |
 | `log.jsonl` | one JSON line per transition, override, error, and quota notification |
 | `config.json` | optional overrides (you create it) |
-| `override` | present = global override, every session allowed |
+| `override` | global override: `set_at`, `until`, `pause_since` (the pause it was taken in, 0 for none). A file of an older version is zero-length or holds only `set_at`. Only `off` and `on` change it |
 | `sessions/<session_id>.json` | per-session override: `session_id`, `set_at`, `until`, `pause_since` (the pause it was taken in, 0 for none) |
 
 ## Security posture
@@ -323,6 +406,20 @@ path refused if it is a symlink.
   trade: a model that ignores the rule can now lift its own pause, where before 0.3.0 the
   gate stopped it. The scope a session can give itself without touching others is
   `--session`.
+- **The global override ends by itself.** It ends with the pause it was taken in, and
+  never later than `OVERRIDE_MAX_DAYS` days after it was set. A forgotten `limit-guard off`
+  cannot switch the guard off for good. A symlinked, non-regular, unreadable or malformed
+  `override` file never opens the gate. Neither the gate nor `status` writes to that file.
+- **A stored pause with an unusable time is handled, not raised.** Unusable means NaN,
+  infinite or out of range for the clock. An unusable `until` does not hold the pause:
+  the tool call goes through, the pause is cleared, and the cache decides from the next
+  call on. An unusable `since` next to a usable `until` holds the pause until `until`:
+  no capture ends it early, and `off` refuses because no override can be tied to it. In
+  both cases `log.jsonl` gets one `state_bad_value` line, and `limit-guard status` prints
+  all of its lines and names the field. A `since` that is missing, zero, negative or not
+  a number is not unusable in this sense. It reads as no start time, as in 0.3.0: the
+  pause holds until `until`, every capture counts as newer than the pause, so a capture
+  below `RESUME_PCT` can end it early, and no line is logged.
 - **A window claiming to reset absurdly far out is ignored** — more than eight hours for
   `five_hour`, more than eight days for `seven_day`. A corrupt or planted cache should not
   be able to pin a session behind an unbounded wakeup chain, or behind a manual pause that
@@ -338,7 +435,17 @@ path refused if it is a symlink.
   "only what we read" has to hold for the nested objects too.
 - `log.jsonl` suppresses consecutive identical events and rotates to `log.jsonl.1` at 1 MB,
   so a standing override or a persistent error cannot fill the disk one tool call at a
-  time.
+  time. A standing condition (an ignored override, a bad config or state value) is not
+  written again while its line is the most recent one of its family in the last 4 KB of
+  the log. The families are the global override, each configuration key per source, and
+  the stored pause. So such a line cannot alternate with another repeating event, it is
+  written again after 4 KB of other lines, and a condition that returns after another
+  event of its family is logged again. An `override_expired` or `override_not_yet_valid`
+  line carries the set time of the file (`set_at`), a validated number. For a
+  zero-length file that is its modification time. The log is opened only when
+  `log.jsonl` is a regular file or absent, without following a link and without waiting.
+  With a FIFO, a directory or a symlink at that path the line is dropped, and the gate
+  decides as usual.
 - `LIMIT_GUARD_INNER` is executed as an argv vector, never `bash -c`. An environment
   variable should not be an arbitrary-command surface.
 
@@ -352,7 +459,11 @@ path refused if it is a symlink.
   `refreshInterval` timer, and when a rate-limit window's `resets_at` passes. A long
   single tool call sees a slightly stale number — hence a 95% threshold rather than 99%.
 - **Without the manual `statusLine` step, the plugin does nothing.** By design: no data,
-  no pause.
+  no pause. `limit-guard status` says so in a `blind:` line. The line names two causes
+  that it cannot tell apart: the wrapper is not configured, or this session renders no
+  status line. A capture older than `MAX_CACHE_AGE_S` but younger than one wake hop
+  leaves the gate without data too, and `status` shows that only as `(STALE)`. No hook
+  says it, and nothing says it at session start.
 - **No statusline means no guard — so `-p`, background and teammate sessions are
   uncovered.** The gate's only data source is the JSON Claude Code pipes to
   `statusLine.command`. A session that renders no statusline produces no capture, the cache
@@ -366,6 +477,32 @@ path refused if it is a symlink.
 - The `spend_limit` window is captured and shown in `status`, but is not a pause trigger.
 - **The override rule is not enforced by code.** The gate cannot see whether the user
   confirmed a scope; it relies on the model following the deny text and the skill.
+- **The override files are not authenticated.** Whatever can write the state directory can
+  write an override. A new-form `override` is held to what `limit-guard off` writes. An
+  old-form one ends at the cap, but the cap of a zero-length file counts from the file's
+  modification time, and any process of the user can reset that time.
+- **An `override` with a set time in the future comes alive later.** The gate ignores it
+  until the clock is within five minutes of that time. It writes nothing, so it cannot
+  retire the file. `limit-guard off` run while the clock is ahead, followed by a clock
+  correction, produces this case. `limit-guard status` reports such a file, and
+  `limit-guard on` removes it.
+- **`off` checks an override with the configuration that it sees.** A key that only the
+  hook's environment holds is not part of that check. Keep the keys in `config.json`.
+- **Only `OVERRIDE_MAX_DAYS` has a rule for a value that is not finite.** NaN and
+  -Infinity are refused for it, and +Infinity counts as the ceiling of 8 days. For every
+  other key, NaN and the infinities are used as they are, as in 0.3.0. Some of them make the
+  gate fail open or cut `status` short: a `WAKE_CAP_S` of NaN makes the gate fail open
+  during a pause, and a `WAKE_CAP_S` of infinity cuts `status` short. In the environment,
+  an integer too large for a float converts to an infinity.
+- **`off --session` does not test its override before it writes.** With a
+  `MAX_SEVEN_DAY_HORIZON_S` shorter than the time left in the pause, it prints "override
+  set" for an override that the gate ignores, as in 0.3.0. The global `off` works in
+  that configuration.
+- **A symlinked state directory is refused only under its plain name.** With the plain
+  name in `LIMIT_GUARD_HOME`, the gate cannot save a pause and fails open, and `off`,
+  `on` and `resume` refuse. With a trailing `/`, the gate and `resume` work in the
+  directory behind the link, and `off` and `on` still refuse. With a trailing `/.`,
+  every command works in that directory.
 - Wake turns are billed. A chain of hourly hops across a long wait costs real tokens, just
   far less than continuing to work would.
 
@@ -442,11 +579,12 @@ among the refresh triggers, which is what makes a pause lift without a tool call
 be forced in a test. As a safety net the gate also unpauses on `now ≥ until` on the next
 tool call, so a missed refresh delays the badge, not the resume.
 
-**Test suite.** 134 tests, `python3 -m unittest discover -s plugins/limit-guard/tests`, no
+**Test suite.** 184 tests, `python3 -m unittest discover -s plugins/limit-guard/tests`, no
 network, every test against a throwaway `HOME` / `CLAUDE_CONFIG_DIR`. Covers all decision
 branches, the deny text, exemptions, corrupt and symlinked state, fail-open, file modes, the
 badge, inner-statusline chaining, the CLI, and both override scopes (session isolation,
-expiry, planted session files, status output, concurrent writers). Runs in about 15s. One test waits on a
+expiry, the end and the cap of the global override, planted override files, status output,
+concurrent writers). Runs in about 45s. One test waits on a
 deliberately hung inner statusline and skips itself where coreutils `timeout` is missing.
 
 **`statusLine` settings shape.** `statusLine` accepts `type`, `command`, `padding`,
@@ -461,9 +599,55 @@ deliberately hung inner statusline and skips itself where coreutils `timeout` is
   hook input with no id stay paused. It expires with the pause it was taken in, does not
   carry into a later pause, and `on --session` ends it.
 - A symlinked, unreadable, FIFO or far-future session file is no override: the pause holds.
+- A global override ends with the pause it was taken in: at that pause's reset, or when
+  that pause ends early. It does not carry into a later pause.
+- A global override never outlasts `OVERRIDE_MAX_DAYS` after its set time, whatever the
+  file says. A configured value above 8 days is clamped to 8. A boolean, zero or a
+  negative value is skipped with one `config_bad_value` line.
+- A configuration value that cannot be converted, a 400-digit integer in `config.json`
+  included, is a bad value for every key. The gate does not fail open on it, and `status`
+  and `off` work.
+- An `override` file of the old form (zero-length, or only a finite `set_at`) ends at the
+  cap, counted from its `set_at` or its modification time. Any other content is
+  malformed and is no override. That includes bytes other than whitespace after a valid
+  object, and a complete new form with a NaN or an infinite number.
+- An `override` whose set time is more than five minutes in the future is ignored until
+  the clock is within five minutes of that time, and counts from then on.
+- An `override` tied to no pause is refused when its end lies past the five-hour horizon.
+  What `limit-guard off` writes stays inside it.
+- A symlinked, FIFO, directory, unreadable or malformed `override` is no override: the
+  pause holds. Neither the gate nor `status` changes the file. `status` names
+  `limit-guard on` only when that command would remove the file; `off`, `on` and that
+  wording recognise a symlinked state directory with a trailing slash too.
+- With a symlinked state directory and a `LIMIT_GUARD_HOME` that ends in `/`, the gate
+  works in the directory behind the link: a capture above the threshold pauses, and a
+  stored pause holds.
+- An ignored override is logged once, with its reason, also when another event repeats
+  on every call. A condition that returns after another event of its family is logged
+  again, so the log does not end in `override_allow` while the gate denies.
+- A session file with a number that is not finite is no override. A `state.json` with an
+  unusable `until` lets the call through, logs one line and does not cut `status` short.
+  With only an unusable `since` the pause holds until its `until`.
+- `limit-guard off` and `off --session` refuse, and write no override, when the recorded
+  pause has no usable start time. A pause with an unusable `until` is no pause for them.
+- `limit-guard off` decides before it writes. When the gate would not honour the
+  override (a 7-day horizon of zero or below, or a cap so small that the override ends
+  at once), it exits 1, writes no override, and leaves an override of another command as
+  it is. An accepted `off` is honoured by the next gate call, unless the cap is below one
+  second: such an override can end before that call.
+- A FIFO, a directory or a symlink at `log.jsonl` does not block the gate: it answers
+  within five seconds, denies, and leaves that path alone.
+- `status` and `off` name the cap as the end when it cuts before the pause does, say
+  "ended with its pause" for an override whose pause is over, and print the date for a
+  time more than six days away.
+- `limit-guard status` prints one `blind:` line when no capture exists, when the last one
+  is older than `MAX_CACHE_AGE_S` and one wake hop, or when a fresh one holds neither
+  usage window. It prints no `blind:` line of any kind during a pause, and none after a
+  fresh capture with a window. The line holds no instruction.
 - The exact override commands pass the gate while paused; the same commands with anything
   chained to them do not.
-- Every deny text names both override commands with their scopes and the confirmation rule.
+- Every deny text names both override commands with their scopes and the confirmation
+  rule, and says that a confirmation covers the current pause only.
 - Concurrent `off --session` writers leave one whole file per session and no temp files.
 - The CLI exemption matches the whole command and refuses shell metacharacters, so
   `limit-guard status; <anything>` is denied during a pause.

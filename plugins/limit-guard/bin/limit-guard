@@ -7,16 +7,24 @@
 #   limit-guard install    print the settings.json snippet to install by hand
 #   limit-guard selftest   run the decision function over built-in fixtures
 #   limit-guard off        GLOBAL override: every session on this machine is
-#                          allowed until `limit-guard on`
-#   limit-guard on         remove the global override
+#                          allowed. It ends with the pause it was taken in.
+#                          Taken with no pause, it ends at the 5-hour reset,
+#                          or after 5 hours without one. It never lasts longer
+#                          than OVERRIDE_MAX_DAYS days (default 7). Exits 1 with
+#                          the reason when it cannot tie the override to the
+#                          pause, or when the gate would not honour it
+#   limit-guard on         remove the global override, also an expired or
+#                          ignored one that `status` reports
 #   limit-guard off --session
 #                          SESSION override: only the Claude Code session that
-#                          runs it is allowed, until its window resets
+#                          runs it is allowed, until its window resets. Refuses
+#                          the same pause that `off` refuses
 #   limit-guard on --session
 #                          remove this session's override
 #
 # A session runs `off` in either scope only after the user has explicitly
-# confirmed that scope in that session, and then tells the user which one ran.
+# confirmed that scope in that session, for the current pause, and then tells
+# the user which one ran.
 #
 # `install` deliberately only PRINTS. Nothing here edits settings.json: that
 # file is the user's, and a plugin that rewrites it is a plugin you cannot
@@ -33,6 +41,11 @@ fi
 GATE="${ROOT}/hooks/limit-guard-gate.py"
 STATUSLINE="${ROOT}/hooks/limit-guard-statusline.sh"
 STATE_DIR="${LIMIT_GUARD_HOME:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}/limit-guard}"
+# No trailing slash: `[ -L "link/" ]` is false, because the name then means the
+# directory behind the link, and the symlink check below would pass.
+while [ "${#STATE_DIR}" -gt 1 ] && [ "${STATE_DIR%/}" != "$STATE_DIR" ]; do
+  STATE_DIR="${STATE_DIR%/}"
+done
 
 # The gate's ensure_dir() refuses a symlinked state directory; so must this.
 # `mkdir -p` follows a symlink happily, and `rm -f "$STATE_DIR/override"` would
