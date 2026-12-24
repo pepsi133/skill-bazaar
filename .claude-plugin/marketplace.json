@@ -5,7 +5,7 @@
     "name": "pepsi133",
     "url": "https://github.com/pepsi133"
   },
-  "description": "A curated marketplace of cross-tool AI agent skills and plugins.",
+  "description": "A curated marketplace of Claude Code skills and plugins.",
   "plugins": [
     {
       "name": "mikrotik-routeros",
