@@ -65,4 +65,4 @@ claude plugin marketplace add pepsi133/skill-bazaar
 claude plugin install my-skill@skill-bazaar
 ```
 
-Or use one of the clone + symlink routes in [docs/install/](../docs/install/).
+Or use the clone + symlink route in [docs/install/](../docs/install/).

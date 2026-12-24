@@ -37,14 +37,23 @@ claude plugin marketplace add pepsi133/skill-bazaar
 claude plugin install ontrak-adu218@skill-bazaar
 ```
 
-Or by clone and symlink, which any SKILL.md-compatible tool can consume:
+Or as a plain skill in Claude Code, by clone and symlink into a project:
 
 ```bash
 git clone https://github.com/pepsi133/skill-bazaar.git
-ln -s "$(pwd)/skill-bazaar/skills/ontrak-adu218" ~/.claude/skills/ontrak-adu218
+mkdir -p /path/to/your-project/.claude/skills
+ln -sn "$(pwd)/skill-bazaar/skills/ontrak-adu218" /path/to/your-project/.claude/skills/ontrak-adu218
 ```
 
-Other tools and paths are in [`docs/install/`](../../docs/install/).
+For all your projects, link it at the personal level instead. This form is not verified
+here:
+
+```bash
+mkdir -p ~/.claude/skills
+ln -sn "$(pwd)/skill-bazaar/skills/ontrak-adu218" ~/.claude/skills/ontrak-adu218
+```
+
+The same routes, and `--plugin-dir` for a trial, are in [`docs/install/`](../../docs/install/).
 
 The skill needs the `adu` tool on `PATH`, Linux, and either the in-kernel `adutux` driver or
 PyUSB. It also needs a wiring map, and that one is yours to write — see below.
