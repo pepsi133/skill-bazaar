@@ -22,7 +22,8 @@ WRITE TO:  <one file, by full path. One task, one file>
 REPORT TO: <the overseer pane id>
 REPORT:    One message, at completion: what you produced, where it is,
            and what I must decide. The findings stay in the file.
-           If you are blocked, name what blocked you and stop.
+           If a step is blocked, stop that step and report the block at once, in a
+           message of its own.
 ```
 
 ## 1. Worker
@@ -87,9 +88,13 @@ IF YOU STOP FOR ANY REASON, write what you have to your output file first, and n
 that file what you did not reach. A partial result on disk is worth more than a complete
 result that exists only in this pane.
 
-IF A RULE BLOCKS YOU: state the ask in one paragraph. Say what you will do if the
-answer is yes and what you will do if the answer is no. Continue with the work that does
-not depend on the answer.
+IF A RULE, A DENIED TOOL CALL OR A MODEL SAFEGUARD BLOCKS YOU: stop the blocked step. Do
+not retry it, and do not reach the same result with another tool, wording, model or pane.
+Write to STATUS.md, in one paragraph, what was refused and why you needed it, and what you
+will do on a yes and on a no. Report it at once, in a message of its own that does not
+count as the completion message. Continue only with work that does not depend on it. For a
+denied tool call or a safeguard refusal, only the yes of the operator counts, passed on by
+me or the liaison.
 ```
 
 Optional paragraphs. Keep the ones this herd turns on.
@@ -141,6 +146,17 @@ WAITING. Three legs, never polling.
 
 `done` is a state and not a delivery. `working` is not the absence of delivery. Read the
 files the worker was told to write.
+
+REFUSALS: Pass every refusal to the operator, through the liaison. A denied tool call and a
+model safeguard refusal of a worker both count. You do not answer them yourself. Do not
+dispatch the refused work again, in any form or to any agent, unless the operator decides
+so after hearing of the refusal.
+
+IF A RULE, A DENIED TOOL CALL OR A MODEL SAFEGUARD BLOCKS YOU: stop the blocked step. Do
+not retry it, and do not reach the same result with another tool, wording, model, pane or
+agent. Write to your STATUS.md, in one paragraph, what was refused and why you needed it,
+and what you will do on a yes and on a no. Report it to the operator, through the liaison.
+Continue only with work that does not depend on it.
 
 RULE BUDGET: <n> lines in RULES.md. A new rule enters when an old rule leaves, and you
 name which one in the commit message. A rule only one lane needs is a note in that

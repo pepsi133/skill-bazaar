@@ -1,7 +1,7 @@
 {
   "name": "herd-forge",
   "description": "Forge and drive a herd in Herdr: one agent per pane, Claude panes started with permissions bypassed, other CLI agents on the same goal, a model and effort choice per role, turnover over compaction run by a steward, and a liaison that fronts the operator and writes the herd report.",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "author": {
     "name": "pepsi133",
     "url": "https://github.com/pepsi133"

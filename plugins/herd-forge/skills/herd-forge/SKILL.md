@@ -207,8 +207,11 @@ Two lines earn their place in every brief, because both failed in the field:
   and documents.
 - Write partial output to the file before you stop, for any reason. A pane that stops
   mid-run reports `done`, and work that lived only in the pane is lost. One measured cause
-  is a model safeguard refusing a turn, so brief in the vocabulary of the work, not of a
-  specialist field.
+  is a model safeguard refusing a turn.
+
+Describe the work accurately in the brief. A refusal stands: do not reword the brief, change
+the model or agent kind, or move the work to another pane or subagent to get past it. Report
+it, and the operator decides.
 
 Build long prompts in a file and pass `"$(cat file)"`. **Keep the rules short:** write a
 line ceiling on line one of `RULES.md` at forge time. **herd-rigor** carries the long form.
@@ -227,8 +230,9 @@ not list the states, so they are here: `--until` repeats, and the states are `id
 - **Arm the wake after the last item you send.** A wake armed earlier watches a state the
   worker will not reach, and queued items keep it out of every settled state.
 - **`done` is a state and not a delivery.** Completed, parked, blocked on a dialog, cut off
-  by a transport failure, and dead on the account limit are one value. List the files the
-  worker was told to write. One listing gives the file, the minute, and therefore the phase.
+  by a transport failure, stopped by a model safeguard refusal with nothing written, and
+  dead on the account limit are one value. List the files the worker was told to write. One
+  listing gives the file, the minute, and therefore the phase.
 
 ## 7. The liaison
 
