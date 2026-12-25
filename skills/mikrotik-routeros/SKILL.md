@@ -419,9 +419,11 @@ This same file runs in more than one agent runtime. Adapt only the mechanics:
   fails** over exec — it is import-file syntax only. Deliver multi-line
   change-sets by uploading a `.rsc` (scp/sftp) and running
   `/import file-name=<f> verbose=yes` (verbose output doubles as an audit
-  trail); keep exec for one-liner reads and verifies. Note the RouterOS user
-  needs the `ftp` policy for sftp uploads. See also *Safety* — Safe Mode is
-  unusable over exec.
+  trail); keep exec for one-liner reads and verifies. The upload form solves a
+  syntax problem only. It is not a way past a safety check or a permission rule:
+  when one blocks a command, stop, tell the user what was blocked and why it was
+  needed, and let the user decide. Note the RouterOS user needs the `ftp` policy
+  for sftp uploads. See also *Safety* — Safe Mode is unusable over exec.
 - **Prefer a read-only account for every read.** Where the user has both (e.g. a
   always-on read-only login and an on-demand full one), do all discovery as the
   read-only user and reach for write credentials only for the staged change

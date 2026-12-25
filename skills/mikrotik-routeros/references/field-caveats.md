@@ -151,6 +151,9 @@ get cut off.
 - Rule of thumb: **multi-line or continuation-using change-sets** -> upload +
   `/import`. **Ad-hoc single commands** (reads, quick verifies) -> direct exec
   is fine.
+- The upload form solves a syntax problem only. It is not a way past a safety
+  check or a permission rule that blocked a command. Stop and tell the user (see
+  *Platform execution notes*).
 - `/ip route check <address>` is interactive. Over a non-interactive SSH exec
   channel it never returns, and the session hangs. Seen on RouterOS 7.24.1.
   Read the routing decision from `/ip route print detail` instead. The
@@ -308,8 +311,17 @@ page (e.g. an ISP-supplied ONT/router web UI) from a RouterOS script:
 ## Platform execution notes
 
 - **Claude Code**: the harness has an automatic safety classifier, separate from
-  the user's permission rules. It can block some direct SSH exec commands even
-  after the user approved them. This is not a user denial, and the command itself
-  is not wrong. Do not retry the direct exec form. Upload the same command as a
-  `.rsc` file over sftp and run `/import verbose=yes` (see *SSH execution
-  mechanics*).
+  the user's permission rules. Either one can block a command to the device
+  (SSH, API or file upload), and the classifier can do so even after the user
+  approved the command. The block stands. Do not retry the command, and do not
+  send the same command, or another command with the same effect, by any route.
+  The upload of a `.rsc` file with `/import` is such a route. So are another
+  tool, a subagent, a wrapper script, a RouterOS script or scheduler job and a
+  different wording. This list is not complete. Stop. Tell the user which
+  command was blocked and why it was needed.
+  Say what blocked it: the classifier, a permission rule, or a declined prompt.
+  Do not report a classifier block as a decision of the user. If you cannot tell,
+  say so. Then let the user decide: the user can run the command or change the
+  rule. Do not retry unless the user, after hearing about the block, tells you
+  to. Do not change permission rules yourself. Continue only with work that does
+  not depend on the blocked command.
