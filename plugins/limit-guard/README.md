@@ -149,10 +149,13 @@ set. With a cap below one second, `off` refuses when that end is already past.
 Otherwise it prints "override set" for an override that ends within the same second.
 A refusal that begins with "limit-guard: off refused" or "limit-guard: off --session
 refused" ends with the statement that the command set no override, and that a new run
-needs a new confirmation from the user. These texts stop `off` too and do not end with
-it: the two symlink refusals ("state dir is a symlink, refusing" and "override is a
-symlink, refusing"), a text that begins with "off failed" or "off --session failed", the
-text of `off --session` for a missing session id, and a usage error.
+needs a new confirmation from the user. A `state.json`, `config.json` or
+`rate_limits.json` that is not a regular file gives such a refusal too, in both scopes,
+and so does a `config.json` that is a symlink or cannot be opened. These texts stop
+`off` too and do not end with it: the two symlink refusals ("state dir is a symlink,
+refusing" and "override is a symlink, refusing"), a text that begins with "off failed" or
+"off --session failed", the text of `off --session` for a missing session id, and a usage
+error.
 
 **Set the keys that bound an override in `config.json`.** These are `OVERRIDE_MAX_DAYS`,
 `MAX_FIVE_HOUR_HORIZON_S` and `MAX_SEVEN_DAY_HORIZON_S`. The hook and a terminal then
@@ -303,17 +306,23 @@ the source, the type of the value and the reason, and never the value. The lower
 stays in force: a bad environment value leaves the value of the file, and a bad file
 value leaves the default. `null` and an empty string count as not set and write no line.
 
+NaN, Infinity and -Infinity are bad values for every key and write the same line, with
+the reason `not_finite` (`not_positive` for `OVERRIDE_MAX_DAYS` of NaN or -Infinity).
+They are skipped too, except where the default would allow a call that the value denies.
+The table names each value that stays in force. "The lower source" there is the value of
+the file for a bad environment value, and the default for a bad file value.
+
 | Key | Default | Meaning |
 |---|---|---|
-| `PAUSE_PCT` | 95 | pause at or above this used-percentage |
-| `RESUME_PCT` | 30 | resume early once a fresh capture is below this |
+| `PAUSE_PCT` | 95 | pause at or above this used-percentage. -Infinity stays in force: every window that the capture holds pauses, whatever its percentage, except one that is ignored for its reset time. An absent window never pauses, also at zero or below. With -Infinity, `RESUME_PCT` counts as -Infinity too, so no percentage ends a pause. After the reset of a window, the gate can deny and allow calls in turn until a new capture arrives. With a finite value below `RESUME_PCT`, a usage between the two starts a pause and a fresh capture ends it, so the gate can deny and allow calls in turn |
+| `RESUME_PCT` | 30 | resume early once a fresh capture is below this. NaN and -Infinity stay in force: no capture ends a pause early |
 | `MAX_AUTO_WAIT_S` | 36000 | 7-day resets further out than this go to manual mode |
-| `MAX_CACHE_AGE_S` | 900 | a capture older than this counts as no data |
-| `MAX_FIVE_HOUR_HORIZON_S` | 28800 | a 5h window resetting further out than this is ignored as implausible |
-| `MAX_SEVEN_DAY_HORIZON_S` | 691200 | a 7d window resetting further out than this is ignored as implausible. No override ends further out than this either. Zero or below switches the 7-day window off and disables every override |
+| `MAX_CACHE_AGE_S` | 900 | a capture older than this counts as no data. NaN and Infinity stay in force: no capture is too old |
+| `MAX_FIVE_HOUR_HORIZON_S` | 28800 | a 5h window resetting further out than this is ignored as implausible. Infinity stays in force for windows: no reset time that the clock accepts is too far out. With NaN and -Infinity, the lower source limits the windows. While one of the three is the last value read, `off` and `off --session` with no pause active write an override of at most 5 hours. The gate then refuses a new-form global override that is tied to no pause and claims more |
+| `MAX_SEVEN_DAY_HORIZON_S` | 691200 | a 7d window resetting further out than this is ignored as implausible. No override ends further out than this either. Zero or below switches the 7-day window off and disables every override. Infinity stays in force for windows, and the lower source limits the overrides. -Infinity still disables every override, and the lower source limits the windows. With NaN, the lower source limits both |
 | `WAKE_CAP_S` | 3600 | cap on a single `ScheduleWakeup` hop |
 | `WAKE_PAD_S` | 60 | wake this long after the reset |
-| `OVERRIDE_MAX_DAYS` | 7 | the global override ends this many days after it was set, at the latest. A value above 8 counts as 8. A boolean, zero, a negative value and NaN are skipped like a value that is not a number (see above). A tiny positive value is accepted, and `limit-guard off` then refuses because the override would end at once. `MAX_SEVEN_DAY_HORIZON_S` bounds the cap too |
+| `OVERRIDE_MAX_DAYS` | 7 | the global override ends this many days after it was set, at the latest. A value above 8 counts as 8. A boolean, zero, a negative value, NaN and Infinity are skipped like a value that is not a number (see above). A tiny positive value is accepted, and `limit-guard off` then refuses because the override would end at once. `MAX_SEVEN_DAY_HORIZON_S` bounds the cap too |
 | `DISABLED` | 0 | `1` turns the gate off entirely |
 | `UNICODE` | 0 | `1` draws the badge with `↻`, `⏸`, and `→`. Off by default: those glyphs are ambiguous-width, and some terminals paint them over the next character. ASCII is `5h 24% >14:05` and `[PAUSED >14:05]` |
 
@@ -377,6 +386,21 @@ path refused if it is a symlink. One exception: a symlinked state directory that
 - The gate **fails open**. Corrupt JSON, a symlinked state file, an unreadable directory, a
   missing interpreter — every one of them logs a line and lets the tool call through. A
   guard that bricks a session is worse than no guard.
+- **A file that is not a regular file never blocks the gate or the CLI.** With a FIFO, a
+  socket, a device or a directory at `state.json`, `config.json` or `rate_limits.json`,
+  the gate decides as it does for that file with corrupt content: no stored pause, the
+  defaults, or no capture. `log.jsonl` gets a `file_not_regular` line that names the
+  file, by the rule for standing conditions below. `off` and `off --session` refuse
+  instead, name the file, write no override and exit 1. `status` names each such file,
+  and `resume` names `state.json`. With such a `state.json`, the first line of `status`
+  says `unknown` in place of `running`, because the pause state is unknown. A symlink is
+  refused as before. `status` names a `config.json` that is a symlink or does not open,
+  with the reason that `off` gives.
+- **A directory at `state.json` keeps the gate from saving a pause.** The gate then takes
+  the pause again from the capture on every call. Each denial asks for the one
+  `PushNotification` of a manual pause again, because the gate cannot record that it was
+  sent, and each denial can write a `paused_*` line to `log.jsonl`. The user must remove
+  the directory: `resume` cannot clear such a pause.
 - "Allow" is *silence*, never `permissionDecision: "allow"`. An explicit allow would
   override your own permission rules; the gate has no business doing that.
 - The statusline wrapper cannot fail: fallible steps run in `set -euo pipefail` subshells
@@ -420,6 +444,15 @@ path refused if it is a symlink. One exception: a symlinked state directory that
   a number is not unusable in this sense. It reads as no start time, as in 0.3.0: the
   pause holds until `until`, every capture counts as newer than the pause, so a capture
   below `RESUME_PCT` can end it early, and no line is logged.
+- **A number in the capture that is not finite never lifts a pause.** A window with such a
+  reset time, or with one that is out of range for the clock, counts as absent. A
+  percentage of NaN or -Infinity never ends a pause, and it starts one only at a
+  `PAUSE_PCT` of -Infinity. A percentage of Infinity counts as over the threshold. A
+  `captured_at` that is not finite is never newer than a pause, so the capture cannot end
+  one early. With -Infinity the capture is older than every finite `MAX_CACHE_AGE_S`. With
+  NaN or Infinity it is never too old, so it can start a pause. `log.jsonl` gets a
+  `cache_bad_value` line with the names of the fields, by the rule for standing
+  conditions below.
 - **A window claiming to reset absurdly far out is ignored** — more than eight hours for
   `five_hour`, more than eight days for `seven_day`. A corrupt or planted cache should not
   be able to pin a session behind an unbounded wakeup chain, or behind a manual pause that
@@ -435,17 +468,17 @@ path refused if it is a symlink. One exception: a symlinked state directory that
   "only what we read" has to hold for the nested objects too.
 - `log.jsonl` suppresses consecutive identical events and rotates to `log.jsonl.1` at 1 MB,
   so a standing override or a persistent error cannot fill the disk one tool call at a
-  time. A standing condition (an ignored override, a bad config or state value) is not
-  written again while its line is the most recent one of its family in the last 4 KB of
-  the log. The families are the global override, each configuration key per source, and
-  the stored pause. So such a line cannot alternate with another repeating event, it is
-  written again after 4 KB of other lines, and a condition that returns after another
+  time. A standing condition (an ignored override, a bad config, state or capture value, a
+  file that is not a regular file) is not written again while its line is the most recent
+  one of its family in the last 4 KB of the log. The families are the global override, each
+  configuration key per source, the stored pause, the numbers of the capture, and each file
+  that is not a regular file. So such a line cannot alternate with another repeating event,
+  it is written again after 4 KB of other lines, and a condition that returns after another
   event of its family is logged again. An `override_expired` or `override_not_yet_valid`
-  line carries the set time of the file (`set_at`), a validated number. For a
-  zero-length file that is its modification time. The log is opened only when
-  `log.jsonl` is a regular file or absent, without following a link and without waiting.
-  With a FIFO, a directory or a symlink at that path the line is dropped, and the gate
-  decides as usual.
+  line carries the set time of the file (`set_at`), a validated number. For a zero-length
+  file that is its modification time. The log is opened only when `log.jsonl` is a regular
+  file or absent, without following a link and without waiting. With a FIFO, a directory or
+  a symlink at that path the line is dropped, and the gate decides as usual.
 - `LIMIT_GUARD_INNER` is executed as an argv vector, never `bash -c`. An environment
   variable should not be an arbitrary-command surface.
 
@@ -488,12 +521,11 @@ path refused if it is a symlink. One exception: a symlinked state directory that
   `limit-guard on` removes it.
 - **`off` checks an override with the configuration that it sees.** A key that only the
   hook's environment holds is not part of that check. Keep the keys in `config.json`.
-- **Only `OVERRIDE_MAX_DAYS` has a rule for a value that is not finite.** NaN and
-  -Infinity are refused for it, and +Infinity counts as the ceiling of 8 days. For every
-  other key, NaN and the infinities are used as they are, as in 0.3.0. Some of them make the
-  gate fail open or cut `status` short: a `WAKE_CAP_S` of NaN makes the gate fail open
-  during a pause, and a `WAKE_CAP_S` of infinity cuts `status` short. In the environment,
-  an integer too large for a float converts to an infinity.
+- **An integer too large for a float in the environment converts to an infinity.** The
+  reason in its log line is then `not_finite`, or `not_positive` for a negative one in
+  `OVERRIDE_MAX_DAYS`. For a JSON integer in `config.json` the
+  reason is `too_large`, and the value is always skipped. A string of digits there gives
+  `not_finite`, as in the environment.
 - **`off --session` does not test its override before it writes.** With a
   `MAX_SEVEN_DAY_HORIZON_S` shorter than the time left in the pause, it prints "override
   set" for an override that the gate ignores, as in 0.3.0. The global `off` works in
@@ -579,12 +611,13 @@ among the refresh triggers, which is what makes a pause lift without a tool call
 be forced in a test. As a safety net the gate also unpauses on `now ≥ until` on the next
 tool call, so a missed refresh delays the badge, not the resume.
 
-**Test suite.** 184 tests, `python3 -m unittest discover -s plugins/limit-guard/tests`, no
+**Test suite.** 207 tests, `python3 -m unittest discover -s plugins/limit-guard/tests`, no
 network, every test against a throwaway `HOME` / `CLAUDE_CONFIG_DIR`. Covers all decision
-branches, the deny text, exemptions, corrupt and symlinked state, fail-open, file modes, the
-badge, inner-statusline chaining, the CLI, and both override scopes (session isolation,
-expiry, the end and the cap of the global override, planted override files, status output,
-concurrent writers). Runs in about 45s. One test waits on a
+branches, the deny text, exemptions, corrupt and symlinked state, files that are not
+regular files, numbers that are not finite, fail-open, file modes, the badge,
+inner-statusline chaining, the CLI, and both override scopes (session isolation, expiry,
+the end and the cap of the global override, planted override files, status output,
+concurrent writers). Runs in about 75s. One test waits on a
 deliberately hung inner statusline and skips itself where coreutils `timeout` is missing.
 
 **`statusLine` settings shape.** `statusLine` accepts `type`, `command`, `padding`,
@@ -635,6 +668,20 @@ deliberately hung inner statusline and skips itself where coreutils `timeout` is
   at once), it exits 1, writes no override, and leaves an override of another command as
   it is. An accepted `off` is honoured by the next gate call, unless the cap is below one
   second: such an override can end before that call.
+- A FIFO, a socket or a directory at `state.json`, `config.json` or `rate_limits.json`
+  does not block the gate or a CLI command. The gate decides as for corrupt content, and
+  `off` refuses in both scopes.
+- A configuration value, a stored time or a number in the capture that is not finite
+  never makes the gate allow a call that the default value, or the absent field, denies.
+  The same holds for a bad environment value and the value of the file. Both hold for
+  one call on the same files. Over several calls, `PAUSE_PCT` of -Infinity can start a
+  pause on the 5-hour window where the default pauses on the 7-day window. After the
+  5-hour reset passes, the gate can then allow calls that the default denies.
+- With `PAUSE_PCT` of -Infinity, no percentage ends a pause.
+- In a pause, `WAKE_CAP_S` of NaN or an infinity gives the deny text of the lower source.
+- With `state.json` not a regular file, the first line of `status` says `unknown` and
+  not `running`. `status` and `off` give the same reason for a `config.json` that cannot
+  be read.
 - A FIFO, a directory or a symlink at `log.jsonl` does not block the gate: it answers
   within five seconds, denies, and leaves that path alone.
 - `status` and `off` name the cap as the end when it cuts before the pause does, say

@@ -85,6 +85,7 @@ code, before anything else:
 | `limit-guard status` says | Do |
 |---|---|
 | `running` | Resume the task from your summary. |
+| `unknown` | The state file cannot be read. Tell the user to remove it. Do not run `limit-guard off` or `limit-guard resume` for it. If a `this session:` line says that calls are allowed, the row for that line applies. Otherwise end the turn. |
 | `this session: … allowed` | An override covers you. Resume the task. |
 | `PAUSED (auto)` | Write nothing new; schedule the next hop and end the turn. |
 | `PAUSED (manual)` | Switch to the manual protocol below. |

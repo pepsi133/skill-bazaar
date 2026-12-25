@@ -772,9 +772,8 @@ class TestGateProcess(TempHome):
         is a bad value like any other, for every key: the default applies,
         one line is logged, the gate does not fail open on it and `status` is
         not cut short. The same digits in the environment are text, which
-        float() converts to an infinity without an error: no bad value, and
-        no failure of the gate. Only OVERRIDE_MAX_DAYS has a rule for a
-        number that is not finite."""
+        float() converts to an infinity without an error: a bad value too,
+        with the reason of a number that is not finite."""
         call = {"tool_name": "Read", "tool_input": {}}
         huge = "1" + "0" * 400
 
@@ -822,15 +821,17 @@ class TestGateProcess(TempHome):
             self.assertTrue(complete(out, 7), (key, out))
             self.assertNotIn("DISABLED=1", out, key)
             decision, out, bad = run(key, huge, "env")
-            self.assertEqual(bad, [], key)
+            self.assertIsNotNone(decision, key)
+            self.assertEqual(bad, [(key, "env", "str", "not_finite")], key)
+            self.assertTrue(complete(out, 7), (key, out))
         for value, why, days in (("NaN", "not_positive", 7), ("-Infinity", "not_positive", 7),
-                                 ("Infinity", "", 8)):
+                                 ("Infinity", "not_finite", 7)):
             for source in ("file", "env"):
                 label = (value, source)
                 decision, out, bad = run("OVERRIDE_MAX_DAYS", value, source)
                 self.assertIsNotNone(decision, label)
                 self.assertEqual([b[:2] + b[3:] for b in bad],
-                                 [("OVERRIDE_MAX_DAYS", source, why)] if why else [], label)
+                                 [("OVERRIDE_MAX_DAYS", source, why)], label)
                 self.assertTrue(complete(out, days), (label, out))
         # `off` works with the defaults that such values leave in force.
         self.write(
@@ -2604,6 +2605,530 @@ class TestLogHygiene(TempHome):
         entry = json.loads(self.read("log.jsonl").strip())
         self.assertEqual(entry["error"], "Usage limit reached")
         self.assertEqual(entry["last_assistant_message"], "I was editing the parser when")
+
+
+READ = {"tool_name": "Read", "tool_input": {}}
+NOT_FINITE = ("NaN", "Infinity", "-Infinity")
+
+
+class TestFilesThatAreNotRegular(TempHome):
+    """A FIFO, a socket or a directory where the gate and the CLI read. A
+    blocked gate runs into its hook timeout, and that does not block the call."""
+
+    FILES = ("state.json", "config.json", "rate_limits.json")
+
+    def situation(self, name, paused, hot, override=False):
+        for entry in os.listdir(self.statedir):
+            path = self.p(entry)
+            shutil.rmtree(path) if os.path.isdir(path) else os.unlink(path)
+        since = time.time() - 60
+        until = time.time() + 600
+        if paused:
+            self.paused_now(since=since, until=until)
+        self.hot_cache(99.0 if hot else 50.0)
+        self.write("config.json", {"RESUME_PCT": 30})
+        if override:
+            self.write("override", {"set_at": int(since), "until": until, "pause_since": since})
+        if os.path.exists(self.p(name)):
+            os.unlink(self.p(name))
+
+    def plant(self, name, kind):
+        if kind == "FIFO":
+            os.mkfifo(self.p(name))
+        elif kind == "directory":
+            os.mkdir(self.p(name))
+        elif kind == "socket":
+            # Bound under a relative name: a socket path has a short limit.
+            code = "import socket, sys; socket.socket(socket.AF_UNIX).bind(sys.argv[1])"
+            subprocess.run([sys.executable, "-c", code, name], cwd=self.statedir, check=True)
+        else:
+            self.write(name, None, raw="{not json")
+
+    def quick(self, *command, stdin=""):
+        return subprocess.run(
+            command, input=stdin, capture_output=True, text=True, env=self.env, timeout=5
+        )
+
+    def denied(self):
+        proc = self.quick(sys.executable, GATE_PATH, stdin=json.dumps(READ))
+        self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+        return bool(proc.stdout.strip())
+
+    def events(self):
+        if not os.path.exists(self.p("log.jsonl")):
+            return []
+        return [json.loads(line) for line in self.read("log.jsonl").splitlines()]
+
+    def check_the_gate(self, name):
+        for paused, hot, override in (
+            (False, True, False), (False, False, False), (True, True, False),
+            (True, False, False), (True, True, True),
+        ):
+            self.situation(name, paused, hot, override)
+            self.plant(name, "corrupt")
+            expected = self.denied()
+            for kind in ("FIFO", "socket", "directory"):
+                where = (name, kind, paused, hot, override)
+                self.situation(name, paused, hot, override)
+                self.plant(name, kind)
+                self.assertEqual(self.denied(), expected, where)
+                self.assertEqual(self.denied(), expected, where)
+                events = self.events()
+                self.assertNotIn("gate_error_fail_open", [e["event"] for e in events], where)
+                lines = [e for e in events if e["event"] == "file_not_regular"]
+                self.assertEqual([e["file"] for e in lines], [name], where)
+
+    def test_state_json_does_not_block_the_gate(self):
+        self.check_the_gate("state.json")
+
+    def test_config_json_does_not_block_the_gate(self):
+        self.check_the_gate("config.json")
+
+    def test_rate_limits_json_does_not_block_the_gate(self):
+        self.check_the_gate("rate_limits.json")
+
+    def test_a_fifo_that_replaces_the_file_after_the_lstat_is_not_waited_on(self):
+        code = (
+            "import importlib.util, os, sys\n"
+            "spec = importlib.util.spec_from_file_location('gate', sys.argv[1])\n"
+            "gate = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(gate)\n"
+            "path = gate.path_of(gate.STATE)\n"
+            "real = os.lstat\n"
+            "os.lstat = lambda p, **kw: real(sys.argv[1] if p == path else p, **kw)\n"
+            "print(gate.read_text(path))\n"
+        )
+        os.mkfifo(self.p("state.json"))
+        proc = self.quick(sys.executable, "-c", code, GATE_PATH)
+        self.assertEqual((proc.stdout.strip(), proc.stderr), ("None", ""))
+        self.assertEqual([e["event"] for e in self.events()], ["file_not_regular"])
+
+    def test_a_socket_that_replaces_the_file_after_the_lstat_is_no_error(self):
+        self.plant("rate_limits.json", "socket")
+        real, path = os.lstat, self.p("rate_limits.json")
+        with mock.patch.object(
+            gate.os, "lstat", lambda p, **kw: real(GATE_PATH if p == path else p, **kw)
+        ):
+            self.assertIsNone(gate.read_text(path))
+        self.assertEqual([e["event"] for e in self.events()], ["file_not_regular"])
+
+    def test_status_and_resume_name_the_file(self):
+        for kind in ("FIFO", "directory", "socket"):
+            for name in self.FILES:
+                self.situation(name, True, True)
+                self.plant(name, kind)
+                line = gate.NOT_REGULAR % name
+                out = self.quick("bash", CLI_PATH, "status").stdout
+                self.assertEqual(out.count(line), 1, (name, kind))
+                self.assertNotIn("cannot be read", out)
+                proc = self.quick("bash", CLI_PATH, "resume")
+                self.assertEqual((proc.returncode, proc.stderr), (0, ""), (name, kind))
+                self.assertEqual(line in proc.stdout, name == "state.json", (name, kind))
+        self.situation("override", True, True)
+        for command in ("status", "resume"):
+            self.assertNotIn("regular", self.quick("bash", CLI_PATH, command).stdout)
+
+    def test_status_does_not_say_running_without_a_readable_state(self):
+        # The skill tells a model that "running" means "resume the task".
+        for hot in (True, False):
+            for kind in ("FIFO", "directory", "socket", "corrupt"):
+                self.situation("state.json", True, hot)
+                self.plant("state.json", kind)
+                lines = self.quick("bash", CLI_PATH, "status").stdout.splitlines()
+                word = "running" if kind == "corrupt" else "unknown"
+                self.assertEqual(lines[0].split(" | ")[-1], word, (hot, kind))
+                if kind == "corrupt":
+                    continue
+                self.assertEqual(
+                    lines[1],
+                    "state: state.json is not a regular file, so limit-guard cannot read it. "
+                    "The user must remove it. Until then the pause state is unknown.",
+                )
+                self.assertEqual(self.denied(), hot, kind)
+        for name in ("config.json", "rate_limits.json"):
+            self.situation(name, False, True)
+            self.plant(name, "FIFO")
+            out = self.quick("bash", CLI_PATH, "status").stdout
+            self.assertTrue(out.splitlines()[0].endswith(" | running"), name)
+            self.assertNotIn("unknown", out, name)
+
+    def test_status_names_a_config_that_cannot_be_read(self):
+        elsewhere = os.path.join(self.tmp, "elsewhere.json")
+        with open(elsewhere, "w") as fh:
+            fh.write("{}")
+        for kind in ("symlink", "mode 000"):
+            if kind == "mode 000" and os.geteuid() == 0:
+                continue
+            self.situation("config.json", False, True)
+            if kind == "symlink":
+                os.symlink(elsewhere, self.p("config.json"))
+            else:
+                self.write("config.json", {})
+                os.chmod(self.p("config.json"), 0)
+            off = self.quick("bash", CLI_PATH, "off").stderr
+            reason = off.split("off refused: ")[1].split(", so what bounds")[0]
+            self.assertTrue(reason.startswith("config.json cannot be read ("), off)
+            proc = self.quick("bash", CLI_PATH, "status")
+            self.assertEqual((proc.returncode, proc.stderr), (0, ""), kind)
+            self.assertIn(
+                "\nconfig: %s, so the gate does not use it. The user can repair or remove "
+                "that file.\n" % reason, proc.stdout, kind)
+        for raw in ("{}", "{not json"):
+            self.situation("config.json", False, True)
+            self.write("config.json", None, raw=raw)
+            self.assertNotIn("cannot be read", self.quick("bash", CLI_PATH, "status").stdout)
+
+    def test_off_refuses_a_config_that_it_cannot_read(self):
+        self.env["CLAUDE_CODE_SESSION_ID"] = SID_A
+        elsewhere = os.path.join(self.tmp, "elsewhere.json")
+        with open(elsewhere, "w") as fh:
+            fh.write('{"OVERRIDE_MAX_DAYS": 1}')
+        for kind in ("symlink", "mode 000"):
+            if kind == "mode 000" and os.geteuid() == 0:
+                continue
+            for args in (("off",), ("off", "--session")):
+                self.situation("config.json", True, True)
+                if kind == "symlink":
+                    os.symlink(elsewhere, self.p("config.json"))
+                else:
+                    self.write("config.json", {})
+                    os.chmod(self.p("config.json"), 0)
+                proc = self.quick("bash", CLI_PATH, *args)
+                self.assertEqual((proc.returncode, proc.stdout), (1, ""), (kind, args))
+                self.assertIn("refused: config.json cannot be read (", proc.stderr)
+                self.assertTrue(proc.stderr.endswith(gate.OFF_SET_NONE + "\n"))
+                self.assertFalse(os.path.exists(self.p("override")), (kind, args))
+                self.assertFalse(os.path.exists(self.p("sessions")), (kind, args))
+                self.assertTrue(self.denied(), "the gate falls back to the defaults")
+
+    def test_no_cli_command_blocks_and_off_refuses(self):
+        self.env["CLAUDE_CODE_SESSION_ID"] = SID_A
+        for name in self.FILES:
+            for args in (("status",), ("off",), ("off", "--session"), ("on",),
+                         ("on", "--session"), ("resume",), ("selftest",), ("version",),
+                         ("install",), ("help",)):
+                where = (name, args)
+                self.situation(name, True, True)
+                self.plant(name, "FIFO")
+                proc = self.quick("bash", CLI_PATH, *args)
+                if args[0] != "off":
+                    self.assertEqual((proc.returncode, proc.stderr), (0, ""), where)
+                    continue
+                self.assertEqual((proc.returncode, proc.stdout), (1, ""), where)
+                self.assertIn("%s refused: %s is not a regular file" % (" ".join(args), name),
+                              proc.stderr)
+                self.assertTrue(proc.stderr.endswith(gate.OFF_SET_NONE + "\n"), where)
+                self.assertFalse(os.path.exists(self.p("override")), where)
+                self.assertFalse(os.path.exists(self.p("sessions")), where)
+
+
+class TestNumbersThatAreNotFinite(TempHome):
+    """NaN, Infinity and -Infinity, which the json module accepts. None of them
+    lets a call through that the default value, or the absent field, denies."""
+
+    def reset(self):
+        for name in ("state.json", "rate_limits.json", "config.json", "log.jsonl", "override"):
+            if os.path.exists(self.p(name)):
+                os.unlink(self.p(name))
+
+    def capture(self, five=None, seven=None, at="%d"):
+        """Each window as (percentage, reset time), both as JSON text."""
+        windows = ", ".join(
+            '"%s": {"used_percentage": %s, "resets_at": %s}' % ((name,) + win)
+            for name, win in ((FIVE, five), (SEVEN, seven)) if win
+        )
+        at = at % time.time() if "%" in at else at
+        self.write("rate_limits.json", None,
+                   raw='{"captured_at": %s, "rate_limits": {%s}}' % (at, windows))
+
+    def configure(self, key, value):
+        self.write("config.json", None, raw='{"%s": %s}' % (key, value))
+
+    def denied(self):
+        denied = self.decision(READ) is not None
+        if os.path.exists(self.p("log.jsonl")):
+            self.assertNotIn("gate_error_fail_open", self.read("log.jsonl"))
+        return denied
+
+    def soon(self, seconds=600):
+        return "%f" % (time.time() + seconds)
+
+    def test_wake_cap_gives_the_deny_of_the_default(self):
+        fixed = state(paused=True, since=1, until=NOW + 7200, window=FIVE)
+        want = gate.deny_reason(fixed, config(), 99, NOW)
+        self.assertIn("delaySeconds=3600", want)
+        for value in NOT_FINITE:
+            self.reset()
+            self.configure("WAKE_CAP_S", value)
+            self.assertEqual(gate.deny_reason(fixed, gate.load_config(), 99, NOW), want, value)
+            self.paused_now(until=time.time() + 7200)
+            self.assertTrue(self.denied(), value)
+            bad = [json.loads(ln) for ln in self.read("log.jsonl").splitlines()]
+            self.assertEqual([(b["event"], b["key"], b["why"]) for b in bad],
+                             [("config_bad_value", "WAKE_CAP_S", "not_finite")])
+
+    def test_every_key_in_a_pause_and_at_the_start_of_one(self):
+        for key in gate.DEFAULTS:
+            for value in NOT_FINITE:
+                self.reset()
+                self.configure(key, value)
+                self.capture(five=("99", self.soon()))
+                self.assertTrue(self.denied(), ("start, 5h", key, value))
+                self.assertTrue(self.denied(), ("in force", key, value))
+                self.paused_now(until=time.time() + 600, manual=True)
+                self.assertTrue(self.denied(), ("manual", key, value))
+                self.reset()
+                self.configure(key, value)
+                self.capture(seven=("99", self.soon(86400)))
+                self.assertTrue(self.denied(), ("start, 7d", key, value))
+                rc, out, err = self.run_cli("status")
+                self.assertEqual((rc, err), (0, ""), (key, value))
+                self.assertIn("state dir:", out, (key, value))
+
+    def test_a_value_stricter_than_the_default_stays_in_force(self):
+        # A window at 10% pauses at a threshold of -Infinity, and an absent
+        # five-hour window does not hide the other one.
+        for five, seven in ((("10", self.soon()), None), (None, ("10", self.soon()))):
+            self.reset()
+            self.configure("PAUSE_PCT", "-Infinity")
+            self.capture(five, seven)
+            self.assertTrue(self.denied())
+        # A capture at 10% ends a pause at the default RESUME_PCT.
+        for value, held in (("NaN", True), ("-Infinity", True), ("Infinity", False)):
+            self.reset()
+            self.configure("RESUME_PCT", value)
+            self.paused_now(until=time.time() + 600)
+            self.capture(five=("10", self.soon()))
+            self.assertEqual(self.denied(), held, value)
+            self.paused_now(until=time.time() + 600)
+            self.capture(five=("50", self.soon()))
+            self.assertTrue(self.denied(), value)
+        # A capture from an hour ago is stale at the default MAX_CACHE_AGE_S.
+        for value, held in (("NaN", True), ("Infinity", True), ("-Infinity", False)):
+            self.reset()
+            self.configure("MAX_CACHE_AGE_S", value)
+            self.capture(five=("99", self.soon()), at="%d" % (time.time() - 3600))
+            self.assertEqual(self.denied(), held, value)
+        # An infinite horizon keeps a window that the default discards, but not
+        # one with a reset time that the clock refuses.
+        self.reset()
+        self.configure("MAX_FIVE_HOUR_HORIZON_S", "Infinity")
+        self.capture(five=("99", self.soon(30 * 86400)))
+        self.assertTrue(self.denied())
+        self.reset()
+        far = cache(five_hour=(99, 1e300), seven_day=(99, NOW + 600))
+        allow, _new, _reason, note = gate.decide(
+            far, state(), config(MAX_FIVE_HOUR_HORIZON_S=gate.INF), NOW)
+        self.assertEqual((allow, note), (False, "paused_seven_day_auto"))
+
+    def test_the_horizons_as_limits_of_an_override(self):
+        held = state(paused=True, since=NOW - 60, until=NOW + 600, window=FIVE)
+        near = {"until": NOW + 500, "set_at": NOW - 60, "pause_since": NOW - 60}
+        far = {"until": NOW + 60 * 86400, "set_at": NOW - 60, "pause_since": 0}
+        for value, near_applies in ((gate.NAN, True), (gate.INF, True), (-gate.INF, False)):
+            self.write("config.json", {"MAX_SEVEN_DAY_HORIZON_S": value})
+            cfg = gate.load_config()
+            self.assertEqual(gate.session_override_applies(near, held, cfg, NOW), near_applies)
+            self.assertFalse(gate.session_override_applies(far, held, cfg, NOW), value)
+        # An override tied to no pause: five hours, not the default eight.
+        low = cache(five_hour=(10, NOW + 7 * 3600))
+        for value in (gate.NAN, gate.INF, -gate.INF):
+            self.write("config.json", {"MAX_FIVE_HOUR_HORIZON_S": value})
+            cfg = gate.load_config()
+            self.assertEqual(gate.unbound_span_s(cfg), 5 * 3600)
+            self.assertEqual(gate.session_override_until(low, state(), cfg, NOW), NOW + 5 * 3600)
+
+    def test_a_bad_environment_value_leaves_the_value_of_the_file(self):
+        def denied(env):
+            self.write("state.json", {"paused": False})
+            return self.decision(READ, env=env) is not None
+
+        for key, horizon, reset, window in (
+            ("MAX_FIVE_HOUR_HORIZON_S", 36000, 32000, "five"),
+            ("MAX_SEVEN_DAY_HORIZON_S", 900000, 800000, "seven"),
+        ):
+            self.reset()
+            self.configure(key, horizon)
+            self.capture(**{window: ("99", self.soon(reset))})
+            self.assertTrue(denied(None), key)
+            for value in NOT_FINITE:
+                self.assertTrue(denied({"LIMIT_GUARD_" + key: value}), (key, value))
+        # A horizon of zero in the file disables the overrides.
+        self.reset()
+        self.configure("MAX_SEVEN_DAY_HORIZON_S", 0)
+        since, until = time.time() - 60, time.time() + 600
+        self.paused_now(since=since, until=until)
+        self.write("override", {"set_at": int(since), "until": until, "pause_since": since})
+        for value in (None,) + NOT_FINITE:
+            env = value and {"LIMIT_GUARD_MAX_SEVEN_DAY_HORIZON_S": value}
+            self.assertIsNotNone(self.decision(READ, env=env), value)
+
+    def test_no_percentage_ends_a_pause_at_a_threshold_of_minus_infinity(self):
+        # The capture is as new as the pause, and its 10% is below RESUME_PCT.
+        env = {"LIMIT_GUARD_PAUSE_PCT": "-inf"}
+        for conf, env in (("{}", None), ('{"PAUSE_PCT": -Infinity}', None), ("{}", env),
+                          ('{"RESUME_PCT": 40}', dict(env, LIMIT_GUARD_RESUME_PCT="50"))):
+            self.reset()
+            self.write("config.json", None, raw=conf)
+            self.capture(five=("10", self.soon(3000)), seven=("99", self.soon(9000)),
+                         at="%d" % (time.time() + 5))
+            calls = [self.decision(READ, env=env) is not None for _ in range(6)]
+            self.assertEqual(calls, [True] * 6, (conf, env))
+        # A finite threshold in the environment is the one in force.
+        self.configure("PAUSE_PCT", "-Infinity")
+        with mock.patch.dict(os.environ, {"LIMIT_GUARD_PAUSE_PCT": "95"}):
+            self.assertEqual(gate.load_config()["RESUME_PCT"], 30)
+        self.assertEqual(gate.load_config()["RESUME_PCT"], -gate.INF)
+        # The reset time still ends the pause.
+        self.paused_now(since=time.time() - 60, until=time.time() - 1)
+        self.assertFalse(self.denied())
+
+    def test_an_infinite_seven_day_horizon_keeps_the_override_limit_of_the_file(self):
+        # One day in the file, and Infinity in the environment.
+        env = {"LIMIT_GUARD_MAX_SEVEN_DAY_HORIZON_S": "inf", "CLAUDE_CODE_SESSION_ID": SID_A}
+        now = time.time()
+        self.configure("MAX_SEVEN_DAY_HORIZON_S", 86400)
+        self.paused_now(since=now - 60, until=now + 3 * 86400)
+        rc, _, err = self.run_cli("off", "--session", env=env)
+        self.assertEqual(rc, 0, err)
+        folder = os.path.join(self.statedir, "sessions")
+        with open(os.path.join(folder, os.listdir(folder)[0])) as fh:
+            self.assertAlmostEqual(json.load(fh)["until"], now + 86400, delta=20)
+        rc, _, err = self.run_cli("off", env=env)
+        self.assertEqual(rc, 0, err)
+        stored = json.loads(self.read("override"))
+        self.assertEqual(stored["until"], stored["set_at"] + 86400)
+        # An override that claims three days ends after one.
+        claim = {"until": now + 3 * 86400, "pause_since": now - 60}
+        self.write("override", dict(claim, set_at=int(now)))
+        rc, out, _ = self.run_cli("status", env=env)
+        self.assertIn("override (global): ACTIVE until ", out)
+        self.assertIn("OVERRIDE_MAX_DAYS=1\n", out)
+        self.write("override", dict(claim, set_at=int(now) - 2 * 86400))
+        os.unlink(self.p("log.jsonl"))
+        self.assertIsNotNone(self.decision(READ, env={**env, "CLAUDE_CODE_SESSION_ID": ""}))
+        self.assertEqual(self.reasons(), ["cap"])
+        rc, out, _ = self.run_cli("status", env=env)
+        self.assertIn("the override file has expired and is ignored.", out)
+
+    def reasons(self):
+        lines = [json.loads(line) for line in self.read("log.jsonl").splitlines()]
+        return [e["reason"] for e in lines if e["event"] == "override_expired"]
+
+    def test_a_seven_day_horizon_of_minus_infinity_says_that_it_disables_overrides(self):
+        now = time.time()
+        held = {"since": now - 60, "until": now + 600}
+        self.paused_now(**held)
+        text = json.dumps({"set_at": int(now), "until": now + 600, "pause_since": now - 60})
+        self.write("override", None, raw=text)
+        env = {"LIMIT_GUARD_MAX_SEVEN_DAY_HORIZON_S": "-inf"}
+        self.assertIsNotNone(self.decision(READ, env=env))
+        self.assertEqual(self.reasons(), ["horizon"])
+        rc, out, _ = self.run_cli("status", env=env)
+        self.assertIn(
+            "the override file is ignored: MAX_SEVEN_DAY_HORIZON_S is zero or below, which "
+            "disables every override.", out)
+        with mock.patch.dict(os.environ, env):
+            cfg = gate.load_config()
+        self.assertEqual(
+            gate.override_not_honoured(text, state(paused=True, **held), cfg, now),
+            "MAX_SEVEN_DAY_HORIZON_S is -inf, and a value of zero or below disables every "
+            "override")
+
+    def test_two_such_numbers_at_once(self):
+        # Older than every finite limit, and no older than an infinite one.
+        for limit in ("NaN", "Infinity"):
+            self.reset()
+            self.configure("MAX_CACHE_AGE_S", limit)
+            self.capture(five=("99", self.soon()), at="-Infinity")
+            self.assertTrue(self.denied(), limit)
+        # At a threshold of -Infinity the percentage does not matter.
+        for value in NOT_FINITE:
+            for window in ("five", "seven"):
+                self.reset()
+                self.configure("PAUSE_PCT", "-Infinity")
+                self.capture(**{window: (value, self.soon())})
+                self.assertTrue(self.denied(), (value, window))
+        # The age is printed where no window is.
+        self.reset()
+        self.capture(at="-Infinity")
+        rc, out, err = self.run_cli("status")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertIn("captured an unknown time ago", out)
+        self.assertIn("blind: ", out)
+
+    def test_an_absent_window_is_never_over(self):
+        for threshold in (0, -5):
+            self.reset()
+            self.configure("PAUSE_PCT", threshold)
+            self.capture(seven=("99", self.soon()))
+            self.assertTrue(self.denied(), threshold)
+            self.reset()
+            self.configure("PAUSE_PCT", threshold)
+            self.capture()
+            self.assertFalse(self.denied(), threshold)
+
+    def test_the_percentage_of_a_stored_pause(self):
+        for value in NOT_FINITE:
+            self.reset()
+            self.write("state.json", None, raw='{"paused": true, "window": "five_hour", '
+                       '"since": 1, "until": %s, "pct": %s}' % (self.soon(), value))
+            reason = self.decision(READ)["hookSpecificOutput"]["permissionDecisionReason"]
+            self.assertIn("window at 0% (", reason, value)
+            self.assertEqual(gate.read_state()[0]["pct"], 0.0, value)
+        # A pause that starts at a percentage of NaN has not been read back.
+        fixed = state(paused=True, since=1, until=NOW + 600, window=FIVE, pct=gate.NAN)
+        self.assertIn("window at 0% (", gate.deny_reason(fixed, config(), gate.NAN, NOW))
+
+    def test_a_number_of_the_capture_never_ends_a_pause(self):
+        def paused():
+            self.reset()
+            self.paused_now(until=time.time() + 600)
+
+        for value in NOT_FINITE:
+            paused()
+            self.capture(five=("10", self.soon()), at=value)
+            self.assertTrue(self.denied(), ("captured_at", value))
+            paused()
+            self.capture(five=("10", value))
+            self.assertTrue(self.denied(), ("resets_at", value))
+            self.assertTrue(self.denied(), ("resets_at", value))
+            lines = [json.loads(ln) for ln in self.read("log.jsonl").splitlines()]
+            self.assertEqual([(ln["event"], ln["keys"]) for ln in lines],
+                             [("cache_bad_value", ["five_hour.resets_at"])], value)
+            paused()
+            self.capture(five=(value, self.soon(-60)))
+            self.assertTrue(self.denied(), ("used_percentage past its reset", value))
+            paused()
+            self.paused_now(until=time.time() + 600, pct=97)
+            self.capture(five=(value, self.soon()))
+            reason = self.decision(READ)["hookSpecificOutput"]["permissionDecisionReason"]
+            if value != "Infinity":
+                self.assertIn("window at 97%", reason, value)
+            self.assertEqual(self.run_cli("status")[2], "", value)
+        # The clock refuses this reset time. Printing it would raise.
+        paused()
+        self.write("state.json", dict(json.loads(self.read("state.json")), manual=True))
+        self.capture(five=("10", "1e300"))
+        self.assertTrue(self.denied(), "resets_at 1e300")
+        # A capture with a usable percentage does end it.
+        paused()
+        self.capture(five=("10", self.soon()))
+        self.assertFalse(self.denied())
+
+    def test_a_number_of_the_capture_and_the_start_of_a_pause(self):
+        for value, held in (("NaN", True), ("Infinity", True), ("-Infinity", False)):
+            self.reset()
+            self.capture(five=("99", self.soon()), at=value)
+            rc, out, err = self.run_cli("status")
+            self.assertEqual((rc, err), (0, ""), value)
+            self.assertIn("cache: age unknown", out, value)
+            self.assertEqual(self.denied(), held, value)
+        for value in NOT_FINITE:
+            for five in ((value, self.soon()), ("99", value)):
+                self.reset()
+                self.capture(five=five, seven=("99", self.soon()))
+                self.assertTrue(self.denied(), "the other window still pauses: %s" % (five,))
 
 
 class TestSelftest(TempHome):
