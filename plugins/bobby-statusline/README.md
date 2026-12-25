@@ -1123,7 +1123,7 @@ cd plugins/bobby-statusline && python3 -m unittest discover -s tests -p 'test_*.
 python3 bin/bobby-statusline.py --selftest
 ```
 
-504 tests cover the golden renders, width fitting at nine widths, badge hardening (symlink,
+505 tests cover the golden renders, width fitting at nine widths, badge hardening (symlink,
 oversize, escape bytes, whitelist), the billing modes, the color thresholds, both layouts,
 the configuration layers, the prompt cache states and colors, the pause state, the
 `limit-guard` bridge including an old gate and a raising gate, the slash command's contract,
