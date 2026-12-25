@@ -44,7 +44,7 @@ import sys
 import tempfile
 import time
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 
 # --------------------------------------------------------------------------
 # Paths
@@ -101,16 +101,41 @@ def ensure_dir() -> str:
 # --------------------------------------------------------------------------
 
 
+# errno.ENXIO, on Linux and on macOS. bobby-statusline loads this file, and its
+# tests hold the list of modules that the file may import.
+ENXIO = 6
+
+
 def read_text(path: str, limit: int = 262144) -> str | None:
-    """Read a file, refusing symlinks. None when absent."""
-    if os.path.islink(path):
-        raise GuardError("refusing symlink: %s" % os.path.basename(path))
+    """Read a file, refusing symlinks. None when absent.
+
+    Never waits. A FIFO, a socket, a device or a directory gives one log line
+    and None, which every caller treats like a file with corrupt content. A
+    plain open of a FIFO would hold the gate until its hook timed out, and a
+    hook that times out does not block the call.
+    """
+    name = os.path.basename(path)
+    # The lstat comes first: opening a device can have an effect of its own.
+    # O_NONBLOCK and the fstat cover a file swapped after it.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        mode = os.lstat(path).st_mode
+        if stat.S_ISLNK(mode):
+            raise GuardError("refusing symlink: %s" % name)
+        fd = os.open(path, flags) if stat.S_ISREG(mode) else -1
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise GuardError("open failed: %s" % exc) from exc
+        # A socket swapped in after the lstat: open() refuses it with ENXIO.
+        if exc.errno != ENXIO:
+            raise GuardError("open failed: %s" % exc) from exc
+        fd = -1
+    if fd >= 0 and not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        fd = -1
+    if fd < 0:
+        append_log({"event": "file_not_regular", "file": clean(name, 64)})
+        return None
     try:
         with os.fdopen(fd, "r", encoding="utf-8", errors="replace") as fh:
             return fh.read(limit)
@@ -152,6 +177,7 @@ def atomic_write(path: str, data: str) -> None:
 
 
 INF = float("inf")
+NAN = float("nan")
 
 
 def finite(value):
@@ -164,6 +190,15 @@ def finite(value):
         return None
     # NaN fails both comparisons.
     return value if -INF < value < INF else None
+
+
+def as_float(value) -> float:
+    """float(value), with an integer too large for a float as an infinity.
+    Raises TypeError or ValueError for what is not a number."""
+    try:
+        return float(value)
+    except OverflowError:
+        return INF if value > 0 else -INF
 
 
 def sane_time(value):
@@ -190,6 +225,8 @@ LOG_MAX_BYTES = 1_048_576
 LOG_STANDING = (
     "config_bad_value",
     "state_bad_value",
+    "cache_bad_value",
+    "file_not_regular",
     "override_error",
     "override_expired",
     "override_not_yet_valid",
@@ -216,7 +253,8 @@ def log_family(event: dict) -> str:
     `override_allow` while the gate ignores the override.
 
     Families: the global override; each configuration key per source; the
-    stored pause.
+    stored pause; the numbers of the capture; each file that is not a regular
+    file.
     """
     name = event.get("event")
     if not isinstance(name, str):
@@ -227,6 +265,10 @@ def log_family(event: dict) -> str:
         return "config:%s:%s" % (event.get("key"), event.get("source"))
     if name == "state_bad_value" or name.startswith(("paused_", "unpaused_")):
         return "state"
+    if name == "cache_bad_value":
+        return "cache"
+    if name == "file_not_regular":
+        return "file:%s" % event.get("file")
     return ""
 
 
@@ -356,6 +398,42 @@ DEFAULTS = {
 }
 
 
+def held_value(key: str, value: float):
+    """What a NaN or an infinity counts as for a key where the default would
+    allow a call that the value denies, or None for a value to skip.
+
+    PAUSE_PCT -inf pauses on every window, and load_config() then sets
+    RESUME_PCT to -inf too. RESUME_PCT NaN or -inf never ends a pause early.
+    MAX_CACHE_AGE_S NaN or inf never calls a capture stale. A horizon of inf
+    discards no window. The horizons also limit the overrides; load_config()
+    keeps that meaning apart.
+    """
+    if key == "PAUSE_PCT" and value == -INF:
+        return -INF
+    if key == "RESUME_PCT" and value != INF:
+        return -INF
+    if key == "MAX_CACHE_AGE_S" and value != -INF:
+        return INF
+    if key in OVERRIDE_LIMITS and value == INF:
+        return INF
+    return None
+
+
+# A horizon limits the reset of a window and the end of an override. For a
+# finite value the two are one number. For another one they part, so
+# load_config() stores the second one under a name of its own.
+OVERRIDE_LIMITS = {
+    "MAX_FIVE_HOUR_HORIZON_S": "override_five_hour_horizon",
+    "MAX_SEVEN_DAY_HORIZON_S": "override_seven_day_horizon",
+}
+
+
+def override_limit(cfg, key: str) -> float:
+    """A horizon as the limit of an override's end. A cfg built by hand may
+    hold the horizon only."""
+    return cfg.get(OVERRIDE_LIMITS[key], cfg[key])
+
+
 def load_config() -> dict:
     """Defaults < config.json < environment. Every key is a number.
 
@@ -363,10 +441,18 @@ def load_config() -> dict:
     every key: text that is not a number, a list, an integer too large for a
     float. So is an OVERRIDE_MAX_DAYS that is a boolean, zero, negative or NaN:
     the cap of the global override is a count of days, and "0" must not read
-    as "no cap". A skipped value leaves the lower source in force. The log
-    line carries the type of the value and the reason, never the value.
+    as "no cap". A NaN or an infinity is logged for every key, and skipped
+    unless held_value() keeps it. A skipped value leaves the lower source in
+    force. The log line carries the type of the value and the reason, never
+    the value.
+
+    As a limit of the overrides (override_limit()), a five-hour horizon that is
+    not finite counts as five hours, and a seven-day one of -inf refuses every
+    override, like zero. NaN and inf leave the lower source in force there.
     """
     cfg = dict(DEFAULTS)
+    for key, limit in OVERRIDE_LIMITS.items():
+        cfg[limit] = cfg[key]
     try:
         stored = read_json(path_of(CONFIG)) or {}
     except GuardError:
@@ -379,6 +465,7 @@ def load_config() -> dict:
             if raw is None or raw == "":
                 continue
             why = ""
+            held = None
             try:
                 value = float(raw)
             except OverflowError:  # a JSON integer of several hundred digits
@@ -391,6 +478,13 @@ def load_config() -> dict:
                         why = "boolean"
                     elif not value > 0:
                         why = "not_positive"
+                if not why and finite(value) is None:
+                    why = "not_finite"
+                    held = held_value(key, value)
+                    if key == "MAX_FIVE_HOUR_HORIZON_S":
+                        cfg[OVERRIDE_LIMITS[key]] = SESSION_DEFAULT_S
+                    elif key == "MAX_SEVEN_DAY_HORIZON_S" and value == -INF:
+                        cfg[OVERRIDE_LIMITS[key]] = -INF
             if why:
                 append_log(
                     {
@@ -401,8 +495,16 @@ def load_config() -> dict:
                         "why": why,
                     }
                 )
+                if held is not None:
+                    cfg[key] = held
                 continue
             cfg[key] = value
+            if key in OVERRIDE_LIMITS:
+                cfg[OVERRIDE_LIMITS[key]] = value
+    if cfg["PAUSE_PCT"] == -INF:
+        # Every window pauses at that threshold, whatever its percentage. A
+        # percentage that ended the pause would let every second call through.
+        cfg["RESUME_PCT"] = -INF
     return cfg
 
 
@@ -448,6 +550,8 @@ def fmt_short(ts: float, now: float) -> str:
 
 def fmt_dur(seconds: float) -> str:
     """'1h35m' / '45m' / '30s'."""
+    if finite(seconds) is None:
+        return "an unknown time"
     seconds = int(max(0, seconds))
     if seconds < 60:
         return "%ds" % seconds
@@ -507,13 +611,44 @@ def pick_windows(limits):
 
 
 def load_cache() -> dict | None:
+    """The last capture, or None when there is none to use.
+
+    A `captured_at` that is not finite never ends a pause early. -inf is older
+    than every finite MAX_CACHE_AGE_S. NaN and inf read as NaN, which decide()
+    never calls stale, so such a capture can start a pause.
+    """
     cache = read_json(path_of(CACHE))
     if not cache or not isinstance(cache.get("captured_at"), (int, float)):
         return None
+    bad = []
+    captured = as_float(cache["captured_at"])
+    if finite(captured) is None:
+        bad.append("captured_at")
+        cache["captured_at"] = -INF if captured == -INF else NAN
+    limits = cache.get("rate_limits")
+    for name, _label in WINDOWS:
+        win = limits.get(name) if isinstance(limits, dict) else None
+        if not isinstance(win, dict):
+            continue
+        for field, usable in (("used_percentage", finite), ("resets_at", sane_time)):
+            try:
+                if usable(as_float(win.get(field))) is None:
+                    bad.append("%s.%s" % (name, field))
+            except (TypeError, ValueError):
+                pass
+    if bad:
+        append_log({"event": "cache_bad_value", "keys": bad})
     return cache
 
 
 def window_of(cache: dict | None, name: str) -> dict | None:
+    """The window as two floats, or None when it is absent.
+
+    A reset time that is not finite, or that the clock refuses, makes the
+    window absent: it could end a pause early, and printing it raises. A
+    percentage of -inf reads as NaN. That starts a pause only at a PAUSE_PCT
+    of -inf, and never ends one.
+    """
     if not cache:
         return None
     limits = cache.get("rate_limits")
@@ -523,11 +658,13 @@ def window_of(cache: dict | None, name: str) -> dict | None:
     if not isinstance(win, dict):
         return None
     try:
-        pct = float(win.get("used_percentage"))
-        resets = float(win.get("resets_at"))
+        pct = as_float(win.get("used_percentage"))
+        resets = as_float(win.get("resets_at"))
     except (TypeError, ValueError):
         return None
-    return {"pct": pct, "resets_at": resets}
+    if sane_time(resets) is None:
+        return None
+    return {"pct": NAN if pct == -INF else pct, "resets_at": resets}
 
 
 def pct_of(cache: dict | None, name: str, now: float) -> float:
@@ -638,6 +775,10 @@ def status_line(cache: dict | None, state: dict, now: float) -> str:
             "PAUSED (%s) until %s"
             % ("manual" if state["manual"] else "auto", fmt_clock(state["until"], now))
         )
+    elif not_regular(STATE):
+        # No pause is known, and the gate can still deny from the capture.
+        # "running" tells the model to resume its task.
+        parts.append("unknown")
     else:
         parts.append("running")
     return " | ".join(parts)
@@ -688,9 +829,10 @@ def deny_reason(state: dict, cfg: dict, pct: float, now: float) -> str:
     label = LABELS.get(state["window"], "usage")
     until = state["until"]
     # A vanished or reset cache must not make the deny message read "at 0%":
-    # fall back to the percentage recorded when the pause was taken.
-    if not pct:
-        pct = float(state.get("pct") or 0.0)
+    # fall back to the percentage recorded when the pause was taken. A NaN
+    # is no percentage either.
+    if not pct or pct != pct:
+        pct = finite(state.get("pct")) or 0.0
     pct = max(0.0, min(1000.0, float(pct)))
     head = (
         "limit-guard: %s window at %.0f%% (>=%.0f). Paused until %s (%s). "
@@ -782,7 +924,10 @@ def decide(cache, state, cfg, now):
             and state["since"] < INF
             and cache["captured_at"] >= int(state["since"])
         )
-        if fresh and window_of(cache, state["window"]) is not None:
+        # A percentage that is not finite says nothing, even past the reset of
+        # its window, where pct_of() reads 0.
+        win = window_of(cache, state["window"]) if fresh else None
+        if win is not None and finite(win["pct"]) is not None:
             live = pct_of(cache, state["window"], now)
             if live < cfg["RESUME_PCT"]:
                 return True, unpause(state, "usage back to %.0f%%" % live), "", "unpaused_pct"
@@ -821,13 +966,21 @@ def decide(cache, state, cfg, now):
             return None, 0.0
         return window_of(cache, name), pct_of(cache, name, now)
 
+    def over(win, pct):
+        # An absent window reads as 0%, and it has no reset time to pause
+        # until. It is never over, also at a threshold of zero or below. At
+        # -inf every other window is over, also with a percentage of NaN.
+        if win is None:
+            return False
+        return cfg["PAUSE_PCT"] == -INF or pct >= cfg["PAUSE_PCT"]
+
     five_win, five = usable("five_hour")
-    if five >= cfg["PAUSE_PCT"]:
+    if over(five_win, five):
         new = pause(state, "five_hour", five_win["resets_at"], now, False, five)
         return False, new, deny_reason(new, cfg, five, now), "paused_five_hour"
 
     seven_win, seven = usable("seven_day")
-    if seven >= cfg["PAUSE_PCT"]:
+    if over(seven_win, seven):
         manual = (seven_win["resets_at"] - now) > cfg["MAX_AUTO_WAIT_S"]
         new = pause(state, "seven_day", seven_win["resets_at"], now, manual, seven)
         return False, new, deny_reason(new, cfg, seven, now), (
@@ -1039,7 +1192,7 @@ def session_override_applies(entry, state, cfg, now: float) -> bool:
     """
     if not entry or now >= entry["until"]:
         return False
-    horizon = cfg["MAX_SEVEN_DAY_HORIZON_S"]
+    horizon = override_limit(cfg, "MAX_SEVEN_DAY_HORIZON_S")
     if entry["until"] > now + horizon or entry["until"] > entry["set_at"] + horizon:
         return False
     if entry["pause_since"]:
@@ -1055,11 +1208,12 @@ def session_override_until(cache, state, cfg, now: float) -> float:
     the cache, else SESSION_DEFAULT_S from now. Either way, never further out
     than the seven-day plausibility horizon.
     """
-    cap = now + cfg["MAX_SEVEN_DAY_HORIZON_S"]
+    cap = now + override_limit(cfg, "MAX_SEVEN_DAY_HORIZON_S")
     if state["paused"] and state["until"] > now:
         return min(state["until"], cap)
     win = window_of(cache, "five_hour")
-    if win and now < win["resets_at"] <= now + cfg["MAX_FIVE_HOUR_HORIZON_S"]:
+    horizon = override_limit(cfg, "MAX_FIVE_HOUR_HORIZON_S")
+    if win and now < win["resets_at"] <= now + horizon:
         return min(win["resets_at"], cap)
     return min(now + SESSION_DEFAULT_S, cap)
 
@@ -1178,7 +1332,7 @@ def override_cap_s(cfg) -> float:
     if isinstance(days, bool) or not isinstance(days, (int, float)) or not days > 0:
         days = DEFAULTS["OVERRIDE_MAX_DAYS"]
     cap = min(float(days), OVERRIDE_MAX_DAYS_CEILING) * DAY_S
-    horizon = finite(cfg.get("MAX_SEVEN_DAY_HORIZON_S"))
+    horizon = finite(override_limit(cfg, "MAX_SEVEN_DAY_HORIZON_S"))
     if horizon is not None and horizon > 0:
         cap = min(cap, horizon)
     return cap
@@ -1191,7 +1345,7 @@ def unbound_span_s(cfg) -> float:
     a five-hour reset inside its plausibility horizon, or SESSION_DEFAULT_S.
     The cap bounds it too.
     """
-    horizon = finite(cfg.get("MAX_FIVE_HOUR_HORIZON_S"))
+    horizon = finite(override_limit(cfg, "MAX_FIVE_HOUR_HORIZON_S"))
     return min(max(horizon or 0.0, SESSION_DEFAULT_S), override_cap_s(cfg))
 
 
@@ -1335,7 +1489,7 @@ def override_ignored_reason(entry, state, cfg, now: float) -> str:
         return "not_yet_valid"
     if now >= entry["until"]:
         return "cap" if entry["capped"] else "time"
-    horizon = cfg["MAX_SEVEN_DAY_HORIZON_S"]
+    horizon = override_limit(cfg, "MAX_SEVEN_DAY_HORIZON_S")
     if entry["until"] > now + horizon or entry["until"] > entry["set_at"] + horizon:
         return "horizon"
     return "pause_ended"
@@ -1492,7 +1646,14 @@ def run_gate(stdin_text: str) -> int:
                     }
                 )
         if new_state is not None:
-            save_state(new_state)
+            try:
+                save_state(new_state)
+            except OSError:
+                # A directory at that path cannot be replaced. It counts as a
+                # corrupt file, which would not stop the deny, so neither does
+                # this. The next call decides from the capture again.
+                if not os.path.isdir(path_of(STATE)):
+                    raise
             write_status(cache, new_state, now)
             append_log(
                 {
@@ -1732,7 +1893,7 @@ def global_override_line(state, cfg, now: float):
         if reason == "pause_ended":
             return None, ignored("ended with its pause and is ignored")
         if reason == "horizon":
-            if cfg["MAX_SEVEN_DAY_HORIZON_S"] <= 0:
+            if override_limit(cfg, "MAX_SEVEN_DAY_HORIZON_S") <= 0:
                 return None, ignored(
                     "is ignored: MAX_SEVEN_DAY_HORIZON_S is zero or below, which "
                     "disables every override"
@@ -1852,6 +2013,34 @@ def blind_line(cache, state, cfg, now: float) -> str:
     return ""
 
 
+NOT_REGULAR = (
+    "%s is not a regular file, so limit-guard cannot read it. The user must remove it."
+)
+
+
+def not_regular(name: str) -> bool:
+    """Whether something that read_text() does not open is at that path. A
+    symlink is not meant: read_text() refuses it with an error of its own."""
+    try:
+        mode = os.lstat(path_of(name)).st_mode
+    except OSError:
+        return False
+    return not stat.S_ISREG(mode) and not stat.S_ISLNK(mode)
+
+
+STATE_UNKNOWN = " Until then the pause state is unknown."
+
+
+def config_unreadable() -> str:
+    """Why config.json cannot be read, for a symlink or a file that does not
+    open, or "". Call it after not_regular()."""
+    try:
+        read_text(path_of(CONFIG))
+    except GuardError as exc:
+        return "%s cannot be read (%s)" % (CONFIG, clean(str(exc), 200))
+    return ""
+
+
 def run_status() -> int:
     now = time.time()
     try:
@@ -1862,6 +2051,23 @@ def run_status() -> int:
             # Shown as the gate will treat it: an expired pause is no pause.
             state = unpause(state, "damaged state file")
         print(status_line(cache, state, now))
+        for name in (STATE, CONFIG, CACHE):
+            if not_regular(name):
+                print(
+                    "%s: %s%s"
+                    % (
+                        name.partition(".")[0],
+                        NOT_REGULAR % name,
+                        STATE_UNKNOWN if name == STATE else "",
+                    )
+                )
+            elif name == CONFIG:
+                problem = config_unreadable()
+                if problem:
+                    print(
+                        "config: %s, so the gate does not use it. The user can repair or "
+                        "remove that file." % problem
+                    )
         if damaged:
             append_log({"event": "state_bad_value", "keys": damaged})
             if "until" in damaged:
@@ -1886,6 +2092,8 @@ def run_status() -> int:
             print(
                 "cache: %s old%s"
                 % (fmt_dur(age), " (STALE)" if age > cfg["MAX_CACHE_AGE_S"] else "")
+                if finite(age) is not None
+                else "cache: age unknown (unusable capture time)"
             )
             for name, label in WINDOWS:
                 win = window_of(cache, name)
@@ -1899,12 +2107,12 @@ def run_status() -> int:
             print(blind)
         print(
             "config: PAUSE_PCT=%.0f RESUME_PCT=%.0f MAX_AUTO_WAIT_S=%d "
-            "MAX_CACHE_AGE_S=%d WAKE_CAP_S=%d OVERRIDE_MAX_DAYS=%s"
+            "MAX_CACHE_AGE_S=%s WAKE_CAP_S=%d OVERRIDE_MAX_DAYS=%s"
             % (
                 cfg["PAUSE_PCT"],
                 cfg["RESUME_PCT"],
                 cfg["MAX_AUTO_WAIT_S"],
-                cfg["MAX_CACHE_AGE_S"],
+                "%d" % cfg["MAX_CACHE_AGE_S"] if cfg["MAX_CACHE_AGE_S"] < INF else "inf",
                 cfg["WAKE_CAP_S"],
                 "%g" % (override_cap_s(cfg) / DAY_S),
             )
@@ -1926,6 +2134,9 @@ def run_status() -> int:
 def run_resume() -> int:
     try:
         state = load_state()
+        if not_regular(STATE):
+            print("limit-guard: nothing resumed. " + NOT_REGULAR % STATE)
+            return 0
         if not state["paused"]:
             print("limit-guard: not paused.")
             return 0
@@ -1974,6 +2185,31 @@ OFF_SET_NONE = (
 )
 
 
+def off_unreadable(command: str) -> str:
+    """The refusal of `off` when it cannot read a file that it needs, or "".
+
+    The gate treats a file that is not regular like a corrupt one, and falls
+    back to the defaults for a config.json that it cannot open. `off` does
+    neither: it would write an override without knowing the pause, the
+    configuration or the reset that bound it. An error on one of the other two
+    files already ends the command.
+    """
+    problem = ""
+    for name in (STATE, CONFIG, CACHE):
+        if not_regular(name):
+            problem = "%s is not a regular file" % name
+            break
+    else:
+        problem = config_unreadable()
+    if not problem:
+        return ""
+    return (
+        "limit-guard: %s refused: %s, so what bounds an override is unknown. No "
+        "override was written. The user can repair or remove that file. %s"
+        % (command, problem, OFF_SET_NONE)
+    )
+
+
 def override_not_honoured(text: str, state, cfg, now: float) -> str:
     """Whether the gate would honour `text` as the content of the override
     file: the reader's validation, then the gate's own test, with the state
@@ -1986,7 +2222,7 @@ def override_not_honoured(text: str, state, cfg, now: float) -> str:
         reason = override_ignored_reason(stored, state, cfg, now)
     except Exception as exc:
         return clean(str(exc), 100)
-    horizon = cfg["MAX_SEVEN_DAY_HORIZON_S"]
+    horizon = override_limit(cfg, "MAX_SEVEN_DAY_HORIZON_S")
     if horizon <= 0:
         return (
             "MAX_SEVEN_DAY_HORIZON_S is %g, and a value of zero or below disables "
@@ -2021,6 +2257,10 @@ def run_override_off() -> int:
         state, damaged = read_state()
         if damaged:
             append_log({"event": "state_bad_value", "keys": damaged})
+        unreadable = off_unreadable("off")
+        if unreadable:
+            print(unreadable, file=sys.stderr)
+            return 1
         problem = unbindable_pause(state, damaged, now)
         if problem:
             print(OFF_REFUSED % ("off", problem, "off", OFF_SET_NONE), file=sys.stderr)
@@ -2130,6 +2370,10 @@ def run_session_off() -> int:
         state, damaged = read_state()
         if damaged:
             append_log({"event": "state_bad_value", "keys": damaged})
+        unreadable = off_unreadable("off --session")
+        if unreadable:
+            print(unreadable, file=sys.stderr)
+            return 1
         # The same test as `limit-guard off`: a session override written with
         # pause_since 0 in a pause would cover every later pause until its end.
         problem = unbindable_pause(state, damaged, now)
