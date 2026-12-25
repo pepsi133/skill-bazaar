@@ -3245,6 +3245,26 @@ class TestNoEgress(LedgerBase):
     COMMAND_LINKS = ()
     MANIFEST_KEYS = {"name", "description", "version", "author", "license", "keywords"}
 
+    def test_the_usage_script_pins_its_address_and_the_caller_passes_none(self):
+        """fetch() requests its address parameter, which has one default, and its one caller passes no address."""
+        import ast
+
+        mod = load_usage_script()
+        self.assertEqual(mod.HOST, "api.anthropic.com")
+        self.assertEqual(mod.URL, "https://" + mod.HOST + "/api/oauth/usage")
+        self.assertEqual(mod.fetch.__defaults__[0], mod.URL)
+        with open(USAGE_SCRIPT, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        uses = [node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id == "fetch"]
+        calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and node.func in uses]
+        self.assertEqual((len(uses), len(calls)), (1, 1))
+        self.assertEqual([ast.unparse(arg) for arg in calls[0].args], ["read_token(render, now)"])
+        self.assertEqual(calls[0].keywords, [])
+        body = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "fetch")
+        requests = [node for node in ast.walk(body) if isinstance(node, ast.Call)
+                    and ast.unparse(node.func) == "urllib.request.Request"]
+        self.assertEqual([ast.unparse(node.args[0]) for node in requests], ["url"])
+
     def test_the_plugin_ships_no_hook_no_server_and_no_command_that_fetches(self):
         """A hook, an MCP server or a line of shell in a command file is code that no test here reads."""
         self.assertEqual(
