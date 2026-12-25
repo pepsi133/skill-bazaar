@@ -99,10 +99,16 @@ This file carries only what the help text does not say, and only what `SKILL.md`
     status read `done`, and the output file did not exist. The work was lost because it
     lived only in the pane.
 
-    Two rules follow. Write briefs in the vocabulary of the work itself rather than of a
-    specialist field, because the field word is what the classifier reads and the work is
-    usually describable without it. And tell every agent to write partial output to its
-    file before it stops, so a refusal costs one section rather than a whole run.
+    Three rules follow.
+    - Describe the work accurately in the brief, and name the field that the work really
+      belongs to, so that the brief shows what is asked.
+    - A refusal stands. Do not reword the brief, change the model or agent kind, or move the
+      work to another pane or subagent to get the refused work done. The agent reports the
+      refusal and the refused task. An overseer who finds `done` with no output file reads
+      the last screen first and, if it shows a refusal, reports it. The overseer passes both
+      to the operator, and the operator decides.
+    - Tell every agent to write partial output to its file before it stops, so a refusal
+      costs one section rather than a whole run.
 
 ## Compaction, the fallback, in a Claude pane
 
@@ -204,8 +210,12 @@ Compaction is the fallback to a turnover, at most twice per pane.
 
 37. Agent-tool subagents are blocked from writing report files, inconsistently. One wrote
     52 KB without complaint. Another was refused with "Subagents should return findings as
-    text". Use panes for anything durable. Have subagents return text and write it
-    yourself.
+    text". Plan for this from the start: give durable output to a pane, and have subagents
+    return text. The refusal message asks the subagent to return its findings as text, so it
+    does that and does not try the write again by another tool or path. The parent may save
+    the returned text to its own output file. This applies only to the refusal quoted above.
+    Any other refused write is reported, and the parent does not make it. If the parent's
+    own write is refused, stop and report it.
 
 38. Delegated sub-tasks exceed their scope and race on one file. Two of four sub-tasks
     redid parts of the job in parallel. If you find a concurrent write, read the live state

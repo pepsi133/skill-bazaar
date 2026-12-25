@@ -74,10 +74,15 @@ Run it in this order before any pane closes, for a turnover and at the end of th
    whose last content is a bare tool result has probably not written its conclusion. A
    written conclusion, an empty input box and a completed turn is a real finish. An error
    marker is an order to read, never a verdict. It stays in scrollback after a recovery,
-   and a cut-off can leave no marker at all.
-2. **Ask the lane's own overseer.** Never read delivery off `done`. It has at least three
-   causes: a clean finish, a park, and a transport failure. One lane read `done` after a
-   37-minute analysis was cut off at the moment of writing.
+   and a cut-off can leave no marker at all. If the last screen shows a refusal, do not
+   turn the pane over to get the work done. Report it to the overseer, for the operator.
+   If the pane turns over for another reason, its handover marks the refused task as
+   refused, and the successor does not start it unless the operator, after hearing of the
+   refusal, says so.
+2. **Ask the lane's own overseer.** Never read delivery off `done`. It has at least four
+   causes: a clean finish, a park, a transport failure, and a model safeguard refusal with
+   nothing written. One lane read `done` after a 37-minute analysis was cut off at the
+   moment of writing.
 3. **Ask the pane three questions.** Is the unit delivered? Which files hold it? What is in
    your working set and in no file, which a fresh pane does not inherit? The third one
    pays, because the first two ask about files and it asks about what no file holds. It
@@ -108,7 +113,8 @@ The test passes when all seven hold. Then close the agent's tab with
    successor cannot take the outgoing name while that pane runs. Two agents once picked
    the same successor name, and the collision left an empty pane behind.
 2. The outgoing agent writes its handover. Its `STATUS.md` is current, and it holds the
-   answers to questions 3 and 5 of the close test.
+   answers to questions 3 and 5 of the close test, and it marks every refused task as
+   refused.
 3. Run close test steps 1 to 6 on the outgoing pane.
 4. Forge the successor in its own tab. Verify it with `herdr agent get <name>`, not from
    the start return. One `agent start` returned a name and a session id, and a minute
