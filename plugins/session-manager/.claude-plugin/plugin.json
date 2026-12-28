@@ -1,0 +1,17 @@
+{
+  "name": "session-manager",
+  "description": "Coordinate many Claude Code sessions from one session: relay your exact answers from a decision board, show which session works or waits, keep a session list, and save resume commands. For one session or small ad-hoc work, use session-operator.",
+  "version": "0.1.0",
+  "author": {
+    "name": "pepsi133",
+    "url": "https://github.com/pepsi133"
+  },
+  "license": "MIT",
+  "keywords": [
+    "sessions",
+    "coordination",
+    "decision-board",
+    "tmux",
+    "remote-control"
+  ]
+}

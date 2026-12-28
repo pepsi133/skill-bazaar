@@ -91,9 +91,14 @@
       "description": "Build and run a decision board, a private claude.ai artifact with a database, where an agent posts questions, actions and reference pages and the operator answers from a phone or a browser. One unchanged page, set up by a config document in the database."
     },
     {
+      "name": "session-manager",
+      "source": "./plugins/session-manager",
+      "description": "Coordinate many Claude Code sessions from one session: relay your exact answers from a decision board, show which session works or waits, keep a session list, and save resume commands. For one session or small ad-hoc work, use session-operator."
+    },
+    {
       "name": "session-operator",
       "source": "./plugins/session-operator",
-      "description": "Start, drive and watch Claude Code sessions in tmux and Windows Terminal tabs, and use experimental code mode per session. Use to open a worker session or an ops session that manages one or more repositories."
+      "description": "Start, drive and watch Claude Code sessions in tmux and Windows Terminal tabs, and use experimental code mode per session. For small ad-hoc work with one or a few sessions. To coordinate many sessions with a decision board, use session-manager."
     },
     {
       "name": "headed-browser-listings",
