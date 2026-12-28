@@ -1,10 +1,12 @@
 ---
 name: session-operator
-description: Start, drive and watch Claude Code sessions in tmux and Windows Terminal tabs for one repository or for several repositories. Use when the user asks to open, start, list, stop or control a session, to set up a remote controller, or to run work in a code-mode session. Callable by the user, or by a session that has tmux console access.
+description: Start, drive, watch and resume Claude Code sessions in tmux and Windows Terminal tabs, for small ad-hoc work. Use when the user asks to open, start, stop or control a session, to set up a remote controller, or to run work in a code-mode session. For a standing coordinator of many sessions with a decision board, use session-manager. Callable by the user, or by a session that has tmux console access.
 license: MIT
 ---
 
 # Session operator
+
+This skill is for small ad-hoc work: open, drive, watch or resume one or a few sessions. For a standing role over many sessions, with a decision board, relayed answers and a session list, use the skill `session-manager` when it is installed.
 
 ## Defaults
 
@@ -13,8 +15,9 @@ license: MIT
 - A session with code mode on shows `Code Mode (experimental) is on` under the start banner. A session with code mode off shows no such line.
 - Remote Control is on by default (`--remote-control <name>`) in every session.
 - Permissions: bypass (`--dangerously-skip-permissions`) by default.
-- Ops sessions: Haiku 5.5, effort low, Remote Control on, code mode on, bypass permissions. An ops session manages the other sessions in its scope: one repository, or all of them. The user does not need to say this.
-- Other sessions: Opus 5.5, effort low, code mode on, Remote Control on, bypass permissions. Use these unless the user names another model, effort or code-mode value.
+- An ops session manages the other sessions in its scope: one repository, or all of them. Remote Control on, code mode on, bypass permissions. The user does not need to say this.
+- Other sessions: code mode on, Remote Control on, bypass permissions. Use these unless the user names another value.
+- Model and effort: there is no default. A model that the user names wins. Otherwise use the user's own rules, then the smallest model that does the task well: small for clear steps and checks, large only for hard design and unclear faults. Say the choice and one short reason. A running session keeps its model.
 - Before the first session of a run, check the default: `grep CODE_MODE ~/.claude/settings.json` must show `"1"`. If it shows another value, stop and ask the user.
 - Start only the sessions that the user asks for. Do not start extra or paired sessions.
 
