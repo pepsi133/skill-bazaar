@@ -1121,6 +1121,13 @@ class RealTmux(unittest.TestCase):
         words = 'first "line"\n\n\tsecond – żółw 日本\nlast; $(id) #{pane_id}'
         (self.root / "words").write_text(words, encoding="utf-8")
         done = self.script("relay", "worker", "--typed", "--words-file", str(self.root / "words"), "--source", "card demo", "--time", "10:00", "--covers", "a test")
+        if self.tmux("display-message", "-p", "-t", "%0", "#{bracket_paste_flag}").strip() == "":
+            # A tmux before 3.7 does not know the flag. Then the script must refuse and type nothing.
+            self.assertEqual(done.returncode, 3, done.stdout)
+            self.assertIn("tmux 3.7", done.stdout)
+            self.assertEqual(self.script("close", "demo", "--word", "close it").returncode, 3)
+            self.assertEqual(self.log.read_bytes() if self.log.exists() else b"", b"")
+            return
         self.assertEqual(done.returncode, 0, done.stdout)
         records = [json.loads(line) for line in self.transcript.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(records), 1)

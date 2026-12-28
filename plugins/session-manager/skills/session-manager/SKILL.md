@@ -158,4 +158,4 @@ Claude Code, on Linux, WSL or macOS with tmux:
 - By default, a session holds a message when only one of the two sessions bypasses permission prompts. The user can set `crossSessionInbound` to `accept`. Never change that setting yourself.
 - Timers: `CronCreate`. They live in the session and run only while it is idle.
 - Status: `claude agents --json` gives `busy`, `idle` or `waiting` with the reason.
-- Typed relays, `close` and the terminal link need tmux. Messages, `state`, `index` and the last answer from `read` do not.
+- Typed relays and `close` need tmux 3.7 or later, and the terminal link needs tmux. Messages, `state`, `index` and the last answer from `read` do not.

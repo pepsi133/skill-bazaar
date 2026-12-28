@@ -18,7 +18,7 @@ For a small ad-hoc job, such as "open a session in this folder", use the plugin 
 - `skills/session-manager/scripts/session_links.py`: the browser link and the terminal link of a session, as fields for a card.
 - `tests/`: tests with stand-ins for Claude Code, tmux and ps.
 
-Requirements: Python 3.9 or later. Typed relays, closing and the terminal link need tmux.
+Requirements: Python 3.9 or later. The terminal link and `read --screen` need tmux. Typed relays and closing need tmux 3.7 or later: an older one does not say if a program takes a bracketed paste, so the script refuses and types nothing.
 
 ## Install
 

@@ -914,7 +914,7 @@ def read_pane(pane):
     elif sync != "y0":
         wrong = "the pane is synchronized, so a key would go to other panes too"
     elif bracket != "b1":
-        wrong = "tmux does not say that the program in the pane takes a bracketed paste, so each line break could be an Enter"
+        wrong = "tmux does not say that the program in the pane takes a bracketed paste, so each line break could be an Enter. This needs tmux 3.7 or later"
     return wrong, input_text(page)
 
 
