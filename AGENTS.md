@@ -188,8 +188,8 @@ roadmap/{backlog,in-progress,done}/  — Idea tracking (kanban-style)
 the change, and the user MUST confirm that push before it runs. An agent may run `git push`
 only when both conditions hold:
 1. The audit passed: `python3 scripts/validate-skills.py` passes, no hook or script holds a
-   hardcoded network client or literal URL (except a documentation link, and the one
-   exception in the network egress policy below), and the change
+   hardcoded network client or literal URL (except a documentation link, and the two
+   exceptions in the network egress policy below), and the change
    holds no secrets, no personal identifiers, and no session identifiers.
 2. The user confirms this push in the current session.
 
@@ -238,7 +238,7 @@ The grep-able floor: **a hook or script shipped in this repo contains no hardcod
 client and no hardcoded URL other than a documentation link.** No `curl`/`wget`/`nc`, no
 `ssh` to a fixed host, no `requests`/`httpx`/`fetch` aimed at a literal address. If the
 destination is not something the user typed, configured, or named, it does not belong in the
-file.
+file. Two exceptions follow below: one for a request to Anthropic, one for the text of a link.
 
 A vendored third-party plugin is reviewed for egress at its pinned commit before it is added,
 and again on every pin bump (each plugin's `UPSTREAM.md` carries the procedure). A plugin
@@ -253,11 +253,11 @@ Why: Anthropic has already seen everything a Claude session produced, so sending
 no new exposure, and an endpoint the user picked is one they already trust. An endpoint the
 *author* picked is a new trust boundary the user never agreed to.
 
-### The one exception: Anthropic, with the user's own Claude Code login
+### Exception 1: Anthropic, with the user's own Claude Code login
 
 A shipped script may call an Anthropic endpoint directly, outside the Claude Code session,
 with the login that Claude Code stored for the user. This is the only exception to the
-rule and to the grep floor. Every condition below must hold:
+rule. The grep floor has one more, for the text of a link (exception 2). Every condition below must hold:
 
 - **Anthropic only.** The host is an Anthropic API host, named with the path in the
   plugin's own README. The endpoint is documented by Anthropic, or the README says that it
@@ -284,6 +284,22 @@ user's own figures. No new party learns anything, and nothing on the account cha
 Admin API key, a third-party service, or any endpoint of the author's choosing is still
 banned. The only user today:
 `plugins/bobby-statusline/bin/bobby-statusline-usage.py` (`api.anthropic.com/api/oauth/usage`).
+
+### Exception 2: the text of a link to the user's own session
+
+A shipped script may hold the literal prefix `https://claude.ai/code/session_` to print the
+link to a session of the user. This is an exception to the grep floor only, not to the rule:
+nothing is sent. Every condition below must hold:
+
+- **Text only.** The script prints the link. It never opens or requests it, and it holds no
+  network client.
+- **The user's own session.** The id comes from Claude Code's own records on the user's computer.
+- **This prefix only.** Another host or another path needs its own decision.
+- **Private.** The skill says that the link goes only to a private place, never into a tracked
+  file, a commit message or a public text. Tests use invented ids.
+
+The only user today:
+`plugins/session-manager/skills/session-manager/scripts/session_links.py`.
 
 ## Files You Should Not Modify
 
